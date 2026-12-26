@@ -236,7 +236,11 @@ mod tests {
         let mut names = Vec::new();
         for (d, prefix) in [(dir.clone(), ""), (dir.join("pcclib"), "pcclib/")] {
             for e in fs::read_dir(d).unwrap().flatten().filter(|e| e.path().is_file()) {
-                names.push(format!("{prefix}{}", e.file_name().to_string_lossy()));
+                let name = e.file_name().to_string_lossy().into_owned();
+                // .gitattributes 只給 git 用；測試期間產生的 .DS_Store 也不算
+                if !name.starts_with('.') {
+                    names.push(format!("{prefix}{name}"));
+                }
             }
         }
         names.sort();

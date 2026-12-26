@@ -8,7 +8,6 @@
 
 use super::*;
 use crate::confirm::{self, Decision, one_line};
-use std::path::Component;
 
 pub fn specs() -> Vec<ToolSpec> {
     let apply = json!({ "type": "boolean", "description": "false (default) = dry run only. true = actually run it; the user must approve a confirmation dialog on this computer first." });
@@ -98,14 +97,9 @@ pub(crate) fn is_abs_path(s: &str) -> bool {
     !s.chars().any(char::is_control) && (rest.is_empty() && s.len() == 1 || rest.split('/').all(|x| !matches!(x, "" | "." | "..")))
 }
 
-/// 路徑存在，而且路徑上沒有符號連結
+/// 還原 <user> 時用來挑出實際存在的路徑。上層可以是連結：macOS 的 /tmp、/var 本來就是，查本機檔案也不會連到網路
 pub(crate) fn local_path_exists(s: &str) -> bool {
-    let mut cur = PathBuf::new();
-    is_abs_path(s)
-        && Path::new(s).components().all(|c| {
-            cur.push(c);
-            c == Component::RootDir || std::fs::symlink_metadata(&cur).is_ok_and(|m| !m.file_type().is_symlink())
-        })
+    is_abs_path(s) && std::fs::symlink_metadata(s).is_ok()
 }
 
 pub fn canonical(p: &Path) -> Option<PathBuf> {
