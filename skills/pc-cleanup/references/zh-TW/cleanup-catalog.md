@@ -1,6 +1,8 @@
 [English](../cleanup-catalog.md) | 繁體中文
 
-# 清理位置目錄
+# 清理位置目錄（Windows）
+
+> **只適用 Windows**。macOS 與 Linux 請看 [unix-guide.md](unix-guide.md) 的「清理位置」。
 
 風險等級：**A** = 快取／暫存，刪除後會自動重建；**B** = 需要使用者判斷；**C** = 需要系統管理員或只能使用者自己做。
 

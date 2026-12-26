@@ -1,6 +1,8 @@
 English | [繁體中文](zh-TW/cleanup-catalog.md)
 
-# Cleanup Location Catalog
+# Cleanup Location Catalog (Windows)
+
+> Applies to **Windows only**. For macOS and Linux see "Cleanup locations" in [unix-guide.md](unix-guide.md).
 
 Risk levels: **A** = cache / temp, rebuilds automatically after deletion; **B** = needs the user's judgment; **C** = needs administrator rights or can only be done by the user.
 
