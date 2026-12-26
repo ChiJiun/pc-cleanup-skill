@@ -900,12 +900,12 @@ try {
     foreach ($k in $nwLinks.Keys) { New-Item -ItemType Junction -Path (Join-Path $nw $k) -Target $nwLinks[$k] | Out-Null }
     $nwNone = Join-Path $nw 'none'; $nwPlain = Join-Path $nw 'plain'; New-Item -ItemType Directory -Path $nwPlain | Out-Null; [IO.File]::WriteAllText((Join-Path $nwPlain 'a.txt'), 'a')
     # 同一個 PowerShell 程序裡的磁碟機快取可能是前面測試用替身算出來的，這裡重新查
-    $script:PccDriveCheck = @{}
+    $script:PccDriveCheck = @{}; $nwMore = @()
     try {
         # 1. 路徑檢查：各種寫法都認得出來，而且檢查時不開啟 Containers 裡面的任何項目
         $nwForms = [ordered]@{
             '直接指向' = $nwC; '大寫、結尾斜線' = $nwC.ToUpperInvariant() + '\'; '正斜線' = $nwC.Replace('\', '/') + '/'; '指到裡面' = $nwLayer; '\\?\ 前綴' = "\\?\$nwLayer"
-            '本機系統管理共用' = '\\localhost\' + $nwC.Substring(0, 1) + '$' + $nwC.Substring(2); '含 .. 的寫法' = (Join-Path $nwWin 'WER\..\Containers'); '上層是連結' = (Join-Path $nw 'j-ms\Windows\Containers\Layers')
+            '含 .. 的寫法' = (Join-Path $nwWin 'WER\..\Containers'); '上層是連結' = (Join-Path $nw 'j-ms\Windows\Containers\Layers')
             '連結指向它' = (Join-Path $nw 'j-c'); '連結指到裡面' = (Join-Path $nw 'j-layer'); '連結後面還有路徑' = (Join-Path $nw 'j-c\Layers\g1')
         }
         $nwShort = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($nwC).ShortPath
@@ -916,8 +916,32 @@ try {
         finally { ${function:Get-PccFinalPath} = $origFinal }
         $nwDeep = @($script:nwOpened | Where-Object { $_ -match '\\(containers|contai~\d)\\' })
         Assert ($nwDeep.Count -eq 0) "檢查時沒有開啟 Containers 裡面的項目（$($nwDeep -join '、')）"
-        foreach ($p in $nwPd, (Join-Path $nwWin 'ContainersX'), (Join-Path $nwPd 'Other\Containers'), (Join-Path $nw 'j-ms')) { Assert ($null -eq (Get-PccUnsafePathReason $p)) "不是這個位置的照常接受：$($p.Substring($nw.Length))" }
+        foreach ($p in $nwPd, (Join-Path $nwWin 'ContainersX'), (Join-Path $nwPd 'Other\Containers'), (Join-Path $nw 'j-ms'), "$nwC\..\WER") { Assert ($null -eq (Get-PccUnsafePathReason $p)) "不是這個位置的照常接受：$($p.Substring($nw.Length))" }
         foreach ($p in 'C:\Users\All Users\Microsoft\Windows\Containers', 'C:\Windows.old\ProgramData\Microsoft\Windows\Containers\Layers') { Assert (Test-PccNoWalkPath $p) "字串比對也認得 $p" }
+
+        # UNC 維持「不在本機」（只看字串，不連線）；清理腳本用的 Test-PccNoWalkArg 仍要擋下經由本機系統管理共用的寫法
+        $nwUnc = '\\localhost\' + $nwC.Substring(0, 1) + '$' + $nwC.Substring(2)
+        Assert ((Get-PccSkipCode (Get-PccUnsafePathReason $nwUnc)) -eq 'not-local' -and (Test-PccNoWalkArg $nwUnc)) 'UNC 的原因是不在本機，清理腳本一樣拒絕'
+        # 名稱以「.」結尾的資料夾只能用短檔名走進去（完整名稱正規化後會少掉「.」，變成不存在的路徑）：裡面的連結指到網路位置時也要拒絕。
+        # 連結實際上只指向測試資料夾，網路位置用替身代入
+        if ($nwForms['8.3 短檔名']) {
+            $nwDot = Join-Path $nw 'dot'; New-Item -ItemType Directory -Path $nwDot | Out-Null; cmd /c mkdir "\\?\$nwDot\dottarget."
+            # FileSystemObject 列不出這種資料夾；它是空資料夾裡的第一個項目，短檔名固定是 DOTTAR~1
+            $nwDs = Join-Path $nwDot 'DOTTAR~1'; Assert (Test-Path -LiteralPath $nwDs) '以「.」結尾的資料夾有短檔名'
+            # 用 mklink：5.1 的 New-Item 會先展開短檔名，找不到這個資料夾
+            cmd /c mklink /J "$nwDs\evil" $nwPlain | Out-Null; cmd /c mklink /J "$nwDot\jdot" $nwDs | Out-Null
+            $origLink = ${function:Get-PccLinkTarget}
+            try {
+                foreach ($script:nwJdot in $nwDs, "$nwDot\dottarget.") {
+                    ${function:Get-PccLinkTarget} = { param([string]$Path) if ($Path -like '*\evil') { '\\127.0.0.1\nosuch' } elseif ($Path -like '*\jdot') { $script:nwJdot } else { & $origLink $Path } }
+                    $why = "$(Get-PccUnsafePathReason "$nwDot\jdot\evil\x")"; Assert ($why -match '127\.0\.0\.1\\nosuch: not an absolute path on a drive letter') "以「.」結尾的資料夾裡的連結指到網路位置時不接受（jdot -> $(Split-Path $script:nwJdot -Leaf)；$why）"
+                }
+            } finally {
+                ${function:Get-PccLinkTarget} = $origLink
+                foreach ($p in "$nwDot\jdot\evil", "$nwDot\jdot") { [IO.Directory]::Delete($p, $false) }
+                cmd /c rmdir "$nwDot\DOTTAR~1"
+            }
+        }
 
         # 2. 走訪引擎：從上層走訪、起點是連結、起點直接指到裡面
         foreach ($r in @(@($nwPd, 1000), @("\\?\$nwPd", 1000), @((Join-Path $nw 'j-ms'), 900))) {
@@ -938,6 +962,7 @@ try {
             $nDecl = @($src | Where-Object { $_ -match 'static extern IntPtr FindFirstFileExW' }).Count; $nUse = @($src | Where-Object { $_ -match '^/\*PCC_NOWALK\*/$' }).Count
             $nList = @($src | Where-Object { $_ -match '\.GetFileSystemInfos\(' }).Count; $nChk = @($src | Where-Object { $_ -match "-eq 'Containers' -and .*Test-PccNoWalkDir" }).Count
             $nRec = @($src | Where-Object { $_ -match '(Get-ChildItem|\bgci|\bdir)\b.*\s-Recurse|AllDirectories' }).Count
+            if ($sf.Name -ne 'common.ps1' -and ($src -match 'Invoke-PccWalk|Find-PccNamedItems')) { Assert ([bool]($src -match 'NotEntered')) "$($sf.Name)：有把沒進入的位置（NotEntered）寫進結果" }
             Assert ($nDecl -eq $nUse -and $nList -le $nChk -and $nRec -eq 0) "$($sf.Name)：走訪都經過容器資料的判斷（C# $nUse/$nDecl、PowerShell $nChk/$nList、-Recurse $nRec）"
         }
 
@@ -953,6 +978,27 @@ try {
         $o = Run 'scan-dev-artifacts.ps1' (@('-SessionDir', $nwSession, '-Roots', $nwPd) + $nwDevArgs)
         $j = Read-PccJson (Join-Path $nwSession 'dev-artifacts.json'); $sk = @($j.skippedPaths)
         Assert (@($j.items).Count -eq 0 -and @($j.excludedImages).Count -eq 0 -and $sk.Count -eq 1 -and $sk[0].Path -eq $nwC -and $sk[0].Code -eq 'container-layers' -and $o -match $nwMark -and $o -notmatch '不在本機固定磁碟') 'scan-dev-artifacts 不進入，JSON 與文字輸出都說明'
+        # 比 MaxDepth 深、量專案大小時才遇到的，也要記下來並標成讀不完整
+        $nwDeepC = Join-Path $nw 'repo\1\2\3\4\Microsoft\Windows\Containers'; $nwMore += $nwDeepC
+        foreach ($d in (Join-Path $nw 'repo\.git'), (Join-Path $nwDeepC 'L')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; [IO.File]::WriteAllText((Join-Path $nwDeepC 'L\a.bin'), 'aaaa')
+        $s2 = Join-Path $work 'nw-deep'; $o = Run 'scan-git-projects.ps1' @('-SessionDir', $s2, '-Roots', (Join-Path $nw 'repo'), '-MaxDepth', '3'); $j = Read-PccJson (Join-Path $s2 'git-projects.json'); $sk = @($j.scope.skippedRoots)
+        Assert (@($j.projects).Count -eq 1 -and $j.projects[0].Bytes -eq 0 -and $j.projects[0].Unreadable -eq 1 -and $sk.Count -eq 1 -and $sk[0].Path -eq $nwDeepC -and $o -match $nwMark) 'scan-git-projects 量專案大小時才遇到的也列出，並計入 Unreadable'
+        # scan-app-data、scan-cleanup-targets：使用者資料夾換成假的，裡面各放一個
+        $nwFp = Join-Path $nw 'fp'; $nwAd = Join-Path $nwFp 'AppData\Local\App\Microsoft\Windows\Containers'; $nwNu = Join-Path $nwFp '.nuget\packages\Microsoft\Windows\Containers'; $nwMore += $nwAd, $nwNu
+        foreach ($d in $nwAd, $nwNu, (Join-Path $nwFp 'Temp'), (Join-Path $nwFp 'AppData\Roaming')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        [IO.File]::WriteAllBytes((Join-Path $nwNu 'n.bin'), (New-Object byte[] (3MB))); [IO.File]::WriteAllBytes((Join-Path $nwFp '.nuget\packages\p.bin'), (New-Object byte[] (2MB))); [IO.File]::WriteAllText((Join-Path $nwAd 'a.bin'), 'a')
+        $saved = @{}; foreach ($k in 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+        $s2 = Join-Path $work 'nw-fp'
+        try {
+            $env:USERPROFILE = $nwFp; $env:LOCALAPPDATA = Join-Path $nwFp 'AppData\Local'; $env:APPDATA = Join-Path $nwFp 'AppData\Roaming'; $env:TEMP = Join-Path $nwFp 'Temp'; $env:TMP = $env:TEMP
+            $o1 = Run 'scan-cleanup-targets.ps1' @('-SessionDir', $s2, '-SkipToolQueries'); $o2 = Run 'scan-app-data.ps1' @('-SessionDir', $s2, '-MinLargeMB', '0', '-MinDotFolderMB', '100')
+        } finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
+        $j = Read-PccJson (Join-Path $s2 'cleanup-targets.json'); $nu = @($j.targets | Where-Object Id -eq 'nuget-cache')
+        Assert ($nu.Count -eq 1 -and $nu[0].Bytes -eq 2MB -and @($j.skippedRoots | Where-Object { $_.Path -eq $nwNu -and $_.Code -eq 'container-layers' }).Count -eq 1 -and $o1 -match $nwMark) 'scan-cleanup-targets 說明有沒計入的位置'
+        $j = Read-PccJson (Join-Path $s2 'app-data.json')
+        Assert (@($j.skippedRoots | Where-Object { $_.Path -eq $nwAd -and $_.Code -eq 'container-layers' }).Count -eq 1 -and $o2 -match $nwMark) 'scan-app-data 說明有沒計入的位置'
+        Run 'build-report.ps1' @('-SessionDir', $s2) | Out-Null; $h = [IO.File]::ReadAllText((Join-Path $s2 'report.html'), [Text.Encoding]::UTF8)
+        Assert ($h.Contains("<code>$nwNu</code>") -and $h.Contains("<code>$nwAd</code>")) '報告也列出這兩支掃描沒計入的位置'
         # 產物與工作區的量測（不經過主要走訪）也不進入，並當成讀不完整；類別在另一支腳本裡，取出來編譯
         $nwDev = [IO.File]::ReadAllText((Join-Path $scripts 'scan-dev-artifacts.ps1')); $nwCs = [regex]::Match($nwDev, "(?s)Add-Type -TypeDefinition \(@'\r?\n(.*?)\r?\n'@\.Replace").Groups[1].Value
         if (-not ('PccDevWalker' -as [type])) { Add-Type -TypeDefinition $nwCs.Replace('/*PCC_NOWALK*/', $script:PccNoWalkCs) }
@@ -991,6 +1037,11 @@ try {
         foreach ($p in $nwLayer, (Join-Path $nw 'j-layer')) {
             foreach ($n in 'clear-folder.ps1', 'clean-old-files.ps1') { $o = (Run $n @('-SessionDir', $nwSession, '-Path', $p)) -replace '\s'; Assert ($o -match '拒絕清理這個位置' -and $o -match $nwMark) "$n 拒絕 $($p.Substring($nw.Length))" }
         }
+        $nwCf = Join-Path $nw 'cf'; $nwCfC = Join-Path $nwCf 'Microsoft\Windows\Containers'; $nwMore += $nwCfC; $s2 = Join-Path $work 'nw-cf'
+        New-Item -ItemType Directory -Path $nwCfC -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $nwCfC 'keep.bin'), 'k'); [IO.File]::WriteAllText((Join-Path $nwCf 'a.tmp'), 'a')
+        $o = Run 'clear-folder.ps1' @('-SessionDir', $s2, '-Path', $nwCf); Assert ($o -match '略過，不會刪除' -and $o -match $nwMark) 'clear-folder 試跑時說明有不會刪除、沒計入的位置'
+        $o = Run 'clear-folder.ps1' @('-SessionDir', $s2, '-Path', $nwCf, '-Apply'); $a = @(Read-PccActions $s2)[-1]
+        Assert ($o -notmatch '被占用' -and $a.note -notmatch '被占用' -and $a.note -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwCfC 'keep.bin')) -and -not (Test-Path -LiteralPath (Join-Path $nwCf 'a.tmp'))) 'clear-folder 執行後留下它，原因不寫成被占用'
         (Get-Item -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx')).LastWriteTime = (Get-Date).AddDays(-30); (Get-Item -LiteralPath (Join-Path $nwWin 'WER\r.bin')).LastWriteTime = (Get-Date).AddDays(-30)
         $o = Run 'clean-old-files.ps1' @('-SessionDir', $nwSession, '-Path', $nwPd)
         Assert ($o -match '符合條件：1 個檔案' -and $o -match $nwMark) 'clean-old-files 從上層清理時不進入，並說明'
@@ -1005,7 +1056,7 @@ try {
     } finally {
         foreach ($k in $nwLinks.Keys) { [IO.Directory]::Delete((Join-Path $nw $k), $false) }
         # 改名之後，最後的清理（Remove-PccTree）才刪得掉
-        if (Test-Path -LiteralPath $nwC) { [IO.Directory]::Move($nwC, (Join-Path $nwWin 'c-done')) }
+        foreach ($p in @($nwC) + $nwMore) { if (Test-Path -LiteralPath $p) { [IO.Directory]::Move($p, (Join-Path (Split-Path $p -Parent) 'c-done')) } }
     }
 
     Write-Host '== scan-app-data：依通則找快取、舊版本與大型資料 =='

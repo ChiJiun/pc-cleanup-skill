@@ -196,6 +196,8 @@ $result = [ordered]@{
     caches = @($caches | Sort-Object Bytes -Descending | Select-Object -First $Top)
     oldVersions = @($oldVersions | Sort-Object Bytes -Descending | Select-Object -First $Top)
     largeData = @($large | Sort-Object Bytes -Descending | Select-Object -First $Top)
+    # 刻意沒有進入的位置（Windows 沙箱／容器的資料）；大小沒有計入，包含它的項目是下限
+    skippedRoots = @(Get-PccNotEntered)
     totals = [ordered]@{ caches = (& $sumOf $caches); oldVersions = (& $sumOf $oldVersions) }
     notes = @(
         (Msg '這些項目是依名稱與修改時間的通則找到的，不是逐一確認過的清單；清理前看一下 Hint 與 Method。' 'These items were found by general rules on names and modification times, not from a vetted list; check Hint and Method before cleaning.'),
@@ -214,4 +216,5 @@ if ($result.largeData.Count) {
     Msg '大型資料（由使用者判斷）：' 'Large data (for the user to judge):'
     foreach ($x in $result.largeData) { "  {0,10}  {1}  {2}" -f (Format-PccSize $x.Bytes), $x.Display, (Msg "$([int]($x.UnusedShare * 100))% 超過 $UnusedDays 天沒動" "$([int]($x.UnusedShare * 100))% untouched for $UnusedDays days") }
 }
+Show-PccNotEntered
 $global:LASTEXITCODE = 0

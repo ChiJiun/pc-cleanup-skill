@@ -211,14 +211,15 @@ if ($orgLogs.Count) {
 
 # ---- 掃描摘要 ----
 A ('<h2>{0}</h2>' -f (Msg '六、掃描摘要' '6. Scan summary'))
-# 刻意沒掃的位置（Windows 沙箱／容器的資料）：三支掃描都可能記到同一個位置，依路徑只列一次；沒有遇到時不顯示
+# 刻意沒掃的位置（Windows 沙箱／容器的資料）：幾支掃描都可能記到同一個位置，依路徑只列一次；沒有遇到時不顯示。
+# 去重只比對字串，不用 Get-PccReportKey：GetFullPath 遇到 ~ 會查檔案系統
 $noWalk = [ordered]@{}
 $noWalkRows = @(
-    if ($large) { $large.skippedRoots | Where-Object { $_ -and $_.Code -eq 'container-layers' } }
+    foreach ($src in $large, $targets, $appData, $apps) { if ($src) { $src.skippedRoots | Where-Object { $_ -and $_.Code -eq 'container-layers' } } }
     if ($dev) { $dev.skippedPaths | Where-Object { $_ -and $_.Code -eq 'container-layers' } }
     if ($gitProj -and $gitProj.scope) { $gitProj.scope.skippedRoots | Where-Object { $_ -and $_.Reason -eq 'container-layers' } }
 )
-foreach ($n in $noWalkRows) { $noWalk[(Get-PccReportKey $n.Path)] = $n.Path }
+foreach ($n in $noWalkRows) { $noWalk[("$($n.Path)" -replace '^\\\\\?\\', '').TrimEnd('\').ToLowerInvariant()] = $n.Path }
 if ($noWalk.Count) {
     A ('<p class="note"><b>{0}</b>{1}<br>{2}</p>' -f (Enc (Msg '沒有掃的位置：' 'Not scanned: ')), ((@($noWalk.Values) | ForEach-Object { "<code>$(Enc $_)</code>" }) -join ', '), (Enc $script:PccNoWalkReason))
 }

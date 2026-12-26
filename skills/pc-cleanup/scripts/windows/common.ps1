@@ -85,8 +85,15 @@ function Test-PccNoWalkDir([string]$Path) {
 }
 function Test-PccNoWalkArg([string]$Path) {
     # 使用者或呼叫端指定的路徑：逐段檢查（見 Get-PccUnsafePathReason），不會開啟 Containers 裡面的任何項目
-    (Get-PccUnsafePathReason (ConvertTo-PccArgPath $Path)) -eq $script:PccNoWalkReason
+    # 先比對字串：UNC（例如本機系統管理共用）在 Get-PccUnsafePathReason 只會得到「不在本機」，這裡也要擋
+    (Test-PccNoWalkPath $Path) -or (Get-PccUnsafePathReason (ConvertTo-PccArgPath $Path)) -eq $script:PccNoWalkReason
 }
+# Invoke-PccWalk、Find-PccNamedItems 這次執行中沒有進入的位置（依路徑去重）。掃描腳本把它寫進 JSON 的 skippedRoots、印出文字，
+# 否則包含這些位置的大小會默默少算。沒有遇到時是空的，不會多出訊息
+$script:PccNotEntered = [ordered]@{}
+function Add-PccNotEntered([string[]]$Paths) { foreach ($p in $Paths) { $script:PccNotEntered[$p.ToLowerInvariant()] = $p } }
+function Get-PccNotEntered { foreach ($p in $script:PccNotEntered.Values) { [pscustomobject]@{ Path = $p; Reason = $script:PccNoWalkReason; Code = 'container-layers' } } }
+function Show-PccNotEntered { foreach ($p in $script:PccNotEntered.Values) { Msg "略過：$p（$script:PccNoWalkReason）" "Skipped: $p ($script:PccNoWalkReason)" } }
 # C# 走訪器共用的同一個判斷：插入各走訪器的類別裡（各自編譯成獨立的組件，不能互相參照），新的走訪器也要用它。
 # Hit：起點與每個名稱是 Containers 的子資料夾都要檢查，符合就不進入、記進結果的 NotEntered。字面不符合時才開啟資料夾本身取得實際位置，不列舉。
 $script:PccNoWalkCs = @'
@@ -326,7 +333,9 @@ function Invoke-PccWalk {
     # OlderThan：另外統計最後修改時間早於這個時間的檔案（OldBytes／OldFiles）
     param([string]$Root, [int64]$MinBigBytes = 0, [string[]]$Breakdown = @(), [string[]]$Skip = @(), [int]$Threads = [math]::Min(8, [Environment]::ProcessorCount), [datetime]$OlderThan = [datetime]::MinValue)
     Initialize-PccWalker
-    [PccWalker]::Walk($Root, $MinBigBytes, [string[]]@($Breakdown), [string[]]@($Skip), $Threads, $OlderThan)
+    $r = [PccWalker]::Walk($Root, $MinBigBytes, [string[]]@($Breakdown), [string[]]@($Skip), $Threads, $OlderThan)
+    Add-PccNotEntered $r.NotEntered
+    $r
 }
 
 function Get-PccDriveSnapshot {
@@ -845,7 +854,9 @@ public static class PccFinder {
 function Find-PccNamedItems {
     param([string]$Root, [int]$MaxDepth = 8, [string[]]$Match, [switch]$MatchFiles, [string[]]$SkipNames = @(), [string[]]$SkipPaths = @(), [int64]$MaxDirs = 200000, [switch]$ReportLinks)
     Initialize-PccFinder
-    [PccFinder]::Find($Root, $MaxDepth, [string[]]@($Match), [bool]$MatchFiles, [string[]]@($SkipNames), [string[]]@($SkipPaths), $MaxDirs, [bool]$ReportLinks)
+    $r = [PccFinder]::Find($Root, $MaxDepth, [string[]]@($Match), [bool]$MatchFiles, [string[]]@($SkipNames), [string[]]@($SkipPaths), $MaxDirs, [bool]$ReportLinks)
+    Add-PccNotEntered $r.NotEntered
+    $r
 }
 
 # ---- 找 git 專案的預設範圍 ----
@@ -999,7 +1010,8 @@ function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
     # 指到 Windows 容器資料（見 PccNoWalkReason）的路徑也不接受，原因固定是 $script:PccNoWalkReason。每一段先比對再讀屬性，不會開啟 Containers 裡面的項目。
     if ($Depth -gt 8) { return 'too many nested links' }
     if (-not $Path) { return 'empty path' }
-    if (Test-PccNoWalkPath $Path) { return $script:PccNoWalkReason }
+    # \\?\X:\ 形式一律不接受，但指到容器資料、磁碟也在本機時要說出真正的原因；UNC 維持「不在本機」
+    if ($Path -match '^\\\\\?\\[A-Za-z]:\\' -and (Test-PccNoWalkPath $Path) -and -not (Get-PccDriveProblem $Path.Substring(4, 1) $Depth)) { return $script:PccNoWalkReason }
     if ($Path -notmatch '^[A-Za-z]:[\\/]') { return 'not an absolute path on a drive letter' }
     if ($Path -match '[\x00-\x1f\x7f?*"<>|\uE000]' -or $Path.IndexOf(':', 2) -ge 0) { return 'contains characters that are not allowed in a local path' }
     $dp = Get-PccDriveProblem $Path.Substring(0, 1) $Depth
@@ -1009,9 +1021,8 @@ function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
     $dp = Get-PccDriveProblem $full.Substring(0, 1) $Depth
     if ($dp) { return $dp }
     $cur = $full.Substring(0, 3)
-    $parts = @($full.Substring(3) -split '\\' | Where-Object { $_ })
-    for ($pi = 0; $pi -lt $parts.Count; $pi++) {
-        $cur = [System.IO.Path]::Combine($cur, $parts[$pi])
+    foreach ($part in ($full.Substring(3) -split '\\' | Where-Object { $_ })) {
+        $cur = [System.IO.Path]::Combine($cur, $part)
         if (Test-PccNoWalkPath $cur) { return $script:PccNoWalkReason }
         $attr = $null
         try { $attr = [System.IO.File]::GetAttributes($cur) }
@@ -1024,18 +1035,19 @@ function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
             if ($lt -ne 'Junction' -and $lt -ne 'SymbolicLink') { return "reparse point that is not a junction or symbolic link: $cur" }
             $t = Get-PccLinkTarget $cur
             if (-not $t) { return "link target could not be read: $cur" }
-            # 連結後面還沒檢查的部分接在目標後面一起檢查：連結指到上層、後面幾段才進入 Windows 容器資料時也擋得到
-            $rest = @($parts | Select-Object -Skip ($pi + 1)) -join '\'
-            $r = Get-PccUnsafePathReason $(if ($rest) { $t.TrimEnd('\', '/') + '\' + $rest } else { $t }) ($Depth + 1)
+            $r = Get-PccUnsafePathReason $t ($Depth + 1)
             if ($r -eq $script:PccNoWalkReason) { return $r }
             if ($r) { return "link $cur -> ${t}: $r" }
-            return $null
+            # 目標沒問題時，後面各段照字面路徑繼續逐段檢查：不能只檢查「目標＋剩餘路徑」就結束，目標字串正規化後可能變成另一個（不存在的）路徑
+            continue
         }
-        # 8.3 短檔名換成完整名稱、subst 磁碟換成實際位置再比對（到這裡 $cur 不是連結，上層也不在 Containers 裡，所以最多只開到 Containers 本身）
-        if ($parts[$pi].Contains('~') -or $parts[$pi] -eq 'Containers') {
+        # 經由連結、8.3 短檔名或 subst 磁碟走到 Containers 時字面比對不出來：名稱是 Containers 或含 ~ 的這一段，再用實際位置比對一次。
+        # 上面各段都通過了，所以最多只開到 Containers 本身，不會開啟裡面的項目。確認不了實際位置時不接受。
+        # 只拿來比對，$cur 維持字面路徑
+        if ($part.Contains('~') -or $part -eq 'Containers') {
             $long = Get-PccFinalPath $cur
+            if (-not $long) { return "could not read $cur" }
             if (Test-PccNoWalkPath $long) { return $script:PccNoWalkReason }
-            if ($long) { $cur = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($cur), [System.IO.Path]::GetFileName($long)) }
         }
     }
     $null
