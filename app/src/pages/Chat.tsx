@@ -58,8 +58,8 @@ export function Chat({ settings, presets, hasKey, onGoSettings }: Props) {
 
   function toolContent(r: ToolResult): string {
     const head: string[] = [];
-    if (r.cancelled) head.push(t("chat.cancelledForModel"));
-    head.push(`ok=${r.ok} exitCode=${r.exitCode}`);
+    if (r.cancelled) head.push(t(r.outcome === "not-confirmed" ? "chat.notConfirmedForModel" : "chat.cancelledForModel"));
+    head.push(`ok=${r.ok} exitCode=${r.exitCode}` + (r.outcome ? ` outcome=${r.outcome}` : ""));
     const note = errorLinesNote(t, r);
     if (note) head.push(note);
     const out = r.output ?? "";

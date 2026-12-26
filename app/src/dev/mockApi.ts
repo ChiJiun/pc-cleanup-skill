@@ -1,7 +1,7 @@
 // 只在開發模式、而且不在 Tauri 視窗裡時使用的假資料（見 src/backend.ts）。
 // 正式建置時 import.meta.env.DEV 為 false，這個檔案不會被打包進去。
 import type { Api } from "../backend";
-import type { ChatMessage, LocalServer, ProviderId, ProviderPreset, Settings, ToolName, ToolResult } from "../api";
+import type { AppInfo, ChatMessage, LocalServer, ProviderId, ProviderPreset, Settings, ToolName, ToolResult } from "../api";
 
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const GB = 1024 ** 3;
@@ -79,12 +79,22 @@ const mockData: Partial<Record<ToolName, () => ToolResult>> = {
 
 let chatTurn = 0;
 
+/** 在網址加上 ?platform=linux 或 macos（再加 &python=0 模擬沒有 Python）可以看其他平台的畫面 */
+function mockPlatform(): Pick<AppInfo, "platform" | "tools" | "python"> {
+  const q = new URLSearchParams(window.location.search);
+  const p = q.get("platform");
+  if (p !== "linux" && p !== "macos") return { platform: "windows", tools: ["organize_plan"], python: null };
+  const found = q.get("python") !== "0";
+  return { platform: p, tools: ["move_to_trash"], python: { found, path: found ? "/usr/bin/python3" : null, version: found ? "3.12.3" : null } };
+}
+
 export const mockApi: Api = {
   appInfo: async () => ({
     version: "0.1.0-dev",
     scriptsDir: "C:\\mock\\scripts",
     sessionsRoot: "C:\\mock\\sessions",
     lang: settings.lang,
+    ...mockPlatform(),
     isAdmin: false,
     exePath: "C:\\mock\\app.exe",
     currentSession: "C:\\mock\\sessions\\20261115-120000",
