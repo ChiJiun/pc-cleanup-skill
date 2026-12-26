@@ -1,0 +1,19 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "category": "Utility",
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "linux": {
+      "deb": {
+        "section": "utils",
+        "depends": [
+          "python3 (>= 3.9)",
+          "libdbus-1-3"
+        ]
+      }
+    }
+  }
+}
