@@ -25,7 +25,7 @@ function Complete-Relocation($Rec, $List) {
     Save-PccRelocateRecord $Rec 'removing'
     $before = Get-PccFreeBytes $Rec.source
     $left = [PccRelocate]::Remove($old, $List, '')
-    $freed = [int64][math]::Max(0, (Get-PccFreeBytes $Rec.source) - $before)
+    $freed = [int64][math]::Max([int64]0, (Get-PccFreeBytes $Rec.source) - $before)
     $Rec.freedBytes = [int64]$Rec.freedBytes + $freed
     $dd = $Rec.dest.Substring(0, 2); $sd = $Rec.source.Substring(0, 2)
     $size = Format-PccSize $Rec.bytes
@@ -103,7 +103,7 @@ $list = [PccRelocate]::List($source, $false)
 $need = Get-PccRelocateNeed $list
 Msg "來源：$source（$(Format-PccSize $list.Bytes)，$($list.Files) 個檔案、$($list.Dirs) 個資料夾）" "From: $source ($(Format-PccSize $list.Bytes), $($list.Files) files, $($list.Dirs) folders)"
 $di = New-Object System.IO.DriveInfo $dest.Substring(0, 1)
-Msg "搬到：$dest（可用空間 $(Format-PccSize $di.AvailableFreeSpace)，搬完約剩 $(Format-PccSize ([math]::Max(0, $di.AvailableFreeSpace - $need)))）" "To: $dest ($(Format-PccSize $di.AvailableFreeSpace) free, about $(Format-PccSize ([math]::Max(0, $di.AvailableFreeSpace - $need))) left afterwards)"
+Msg "搬到：$dest（可用空間 $(Format-PccSize $di.AvailableFreeSpace)，搬完約剩 $(Format-PccSize ([math]::Max([int64]0, $di.AvailableFreeSpace - $need)))）" "To: $dest ($(Format-PccSize $di.AvailableFreeSpace) free, about $(Format-PccSize ([math]::Max([int64]0, $di.AvailableFreeSpace - $need))) left afterwards)"
 if ($list.Problems.Count) {
     Get-PccRelProblemText $list
     Deny (Msg "裡面有 $($list.Problems.Count) 個不能搬的項目，見上面" "it contains $($list.Problems.Count) item(s) that cannot be moved, listed above")

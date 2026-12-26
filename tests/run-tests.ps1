@@ -1759,8 +1759,12 @@ try {
         $env:USERPROFILE = $rlHome; $env:PCC_TEST_RELOCATE_ROOT = $rlRoot; $env:PCC_TEST_RELOCATE_STOP = $null
         function RunReloc([string]$name, [string]$argText, [string]$stop) {
             $env:PCC_TEST_RELOCATE_STOP = $stop
-            try { RunWrapped $name "-SessionDir '$rlSess' $argText" } finally { $env:PCC_TEST_RELOCATE_STOP = $null }
+            try { $o = RunWrapped $name "-SessionDir '$rlSess' $argText" } finally { $env:PCC_TEST_RELOCATE_STOP = $null }
+            # 結束代碼是 0 但中途有非終止錯誤（例如數字超過 Int32）也要抓出來
+            if ($o.Code -eq 0 -and $o.Output -match '(?m)^ERROR: .*') { $rlErrors.Add("$name $($Matches[0].Trim())") }
+            $o
         }
+        $rlErrors = New-Object System.Collections.Generic.List[string]
         function LastRecord { (Get-ChildItem -LiteralPath $rlSess -Filter 'relocate-*.json' | Where-Object Name -match '^relocate-\d' | Sort-Object LastWriteTime | Select-Object -Last 1).FullName }
         # 和搬移用的 C# 分開的檢查方式：相對路徑、大小、時間、屬性、雜湊、替代資料流、存取權限
         function Snap([string]$p) {
@@ -1949,6 +1953,10 @@ try {
         $html = [IO.File]::ReadAllText((Join-Path $rlSess 'report.html'), [Text.Encoding]::UTF8)
         Assert ($r.Code -eq 0 -and $html -match '搬到其他磁碟的資料夾' -and $html -match '不是刪除' -and $html -match '已搬回') "報告：搬移另列一段，寫明不是刪除（$($r.Code)）"
 
+        # 釋放超過 2 GB 時的計算（5.1 的 [math]::Max(0, …) 會挑 Int32 的版本而出錯）
+        $bigCalc = @(foreach ($n in 'relocate-apply.ps1', 'relocate-undo.ps1', 'relocate-scan.ps1') { Select-String -LiteralPath (Join-Path $scripts $n) -Pattern '\[math\]::(Max|Min)\(0,' })
+        Assert ($bigCalc.Count -eq 0) '搬移：大小計算不使用 Int32'
+
         # 真的搬到第二顆磁碟：只在 GitHub Actions 上、而且 D: 可用時才跑，不寫入一般使用者的其他磁碟
         if ($env:GITHUB_ACTIONS -and [IO.Directory]::Exists('D:\') -and $rlRoot.Substring(0, 1) -ne 'D' -and -not (Get-PccRelocateDriveReason 'D' -AllowExternal)) {
             $env:PCC_TEST_RELOCATE_ROOT = $null
@@ -1961,6 +1969,7 @@ try {
             Assert ($r.Code -eq 0 -and [PccRelocate]::Kind($t) -eq 'dir' -and (Snap $t) -eq $before) "搬移還原：兩顆真的磁碟之間（$($r.Code)）"
             if ([IO.Directory]::Exists($dp)) { [IO.Directory]::Delete($dp, $false) }
         } else { Write-Host '  （略過：沒有在 GitHub Actions 上，或沒有可用的 D:）' }
+        Assert ($rlErrors.Count -eq 0) "搬移：成功的執行沒有輸出任何錯誤（$($rlErrors -join '; ')）"
     } finally { foreach ($k in $rlEnv.Keys) { [Environment]::SetEnvironmentVariable($k, $rlEnv[$k]) } }
 }
 finally {

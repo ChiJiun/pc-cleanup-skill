@@ -79,6 +79,41 @@ All scripts take `-SessionDir $S`.
 
 `organize-plan.ps1` prints only the number of sensitive files and where they go, never their names; if they need checking, ask the user to open the plan CSV themselves.
 
+## Moving large folders to another drive
+
+Scripts: `relocate-scan.ps1`, `relocate-apply.ps1`, `relocate-undo.ps1`. The folder ends up at `<DestinationParent>\<folder name>`, and the original location becomes a junction to it.
+
+**Prefer the official setting where there is one.** It does not depend on a link:
+
+| Tool | Official way |
+|---|---|
+| Cargo, rustup | `CARGO_HOME`, `CARGO_TARGET_DIR` ([Cargo](https://doc.rust-lang.org/cargo/reference/environment-variables.html)), `RUSTUP_HOME` ([rustup](https://rust-lang.github.io/rustup/environment-variables.html)) |
+| elan (Lean) | `ELAN_HOME` ([Lean](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Managing-Toolchains-with-Elan)) |
+| Maven, Gradle, NuGet | `<localRepository>` in `settings.xml` ([Maven](https://maven.apache.org/guides/mini/guide-configuring-maven.html)), `GRADLE_USER_HOME` ([Gradle](https://docs.gradle.org/current/userguide/directory_layout.html)), `NUGET_PACKAGES` ([NuGet](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders)) |
+| Hugging Face, Ollama | `HF_HOME` ([Hugging Face](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables)), `OLLAMA_MODELS` ([Ollama](https://docs.ollama.com/windows)) |
+| npm, uv, pip | `npm config set cache <path>` ([npm](https://docs.npmjs.com/cli/v11/using-npm/config)), `UV_CACHE_DIR` ([uv](https://docs.astral.sh/uv/reference/environment/)), `PIP_CACHE_DIR` ([pip](https://pip.pypa.io/en/stable/topics/configuration/)) |
+| conda | `pkgs_dirs`, `envs_dirs` in `.condarc` ([conda](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)) |
+| Android emulators | `ANDROID_AVD_HOME` ([Android](https://developer.android.com/tools/variables)) |
+| VirtualBox | Move in VirtualBox Manager, or `VBoxManage movevm` ([VirtualBox](https://docs.oracle.com/en/virtualization/virtualbox/6.0/user/vboxmanage-movevm.html)) |
+| OneDrive | Unlink the PC, then choose a new location when setting it up again ([Microsoft](https://support.microsoft.com/office/change-the-location-of-your-onedrive-folder-f386fb81-1461-40a7-be2c-712676b2c4ae)) |
+| Steam games | Add the drive in Steam Settings > Storage, then move the games |
+| Documents, Downloads, Pictures ... | The folder's Properties > Location |
+
+**Order of a move.** Check → copy and verify every file (relative path, count, size, times, attributes, SHA256) → rename the original (fails if anything in it is open; the move then stops) → check again that the original did not change during the copy → create the junction and read through it → permanently remove the verified original → write the record. Any failure before the removal puts everything back. The removal only deletes files that are in the verified list and unchanged; anything else is left and reported.
+
+**What is refused**, with the reason printed:
+
+- Location: anything outside the user's own folder (Windows, Program Files, ProgramData, other accounts, other folders at the root of C:); the whole user folder; all of `AppData` (app updates and sandboxes can fail on links); cloud-sync folders; Desktop, Documents, Downloads and similar folders themselves (their subfolders are fine); `.ssh`, `.gnupg`, `.aws`, `.azure`, `.kube`, `.docker`; session folders.
+- Content: links of any kind inside (including ones made by WSL), files whose content is only in the cloud, sparse files, NTFS compression, EFS encryption, unreadable files, files open for writing, hard links whose other name is outside the folder, folders with alternate data streams, case-sensitive folders. Hard links inside the folder, alternate data streams on files, read-only and hidden attributes and access permissions are kept.
+- Destination: the same drive, a network drive or UNC path, a file system other than NTFS or ReFS, an existing folder, a path through a link, or too little space (5% of the drive must remain, at least 2 GB and at most 20 GB). External drives are refused by default, because the link breaks when the drive is disconnected. Add `-AllowExternal` only when the user explicitly accepts that; the desktop app does not offer it.
+- Programs that seem to be using the folder. The script lists their names and PIDs; let the user close them.
+
+**After an interruption** (power loss, crash): run `relocate-scan.ps1`; unfinished moves are listed with their state. `relocate-undo.ps1 -Record <file> -Apply` works from every state. State `removing` means the data is already moved and verified; `relocate-apply.ps1 -Record <file> -Apply` finishes it. Leftover folders are named `<folder>.pcc-old-<id>` or `<folder>.pcc-restoring-<id>`; do not delete them by hand before running the undo script.
+
+**Undo** copies the current content back (including files added after the move), verifies it, then removes the link and the copy on the other drive. It needs enough free space on C:.
+
+Records are `relocate-*.json` and `relocate-*-files.csv` in the session folder; a copy of the JSON is kept next to the new location as `<folder>.pcc-relocate.json`. If the session folder is deleted, the script cannot undo the move any more, because the file list is gone; the data stays usable.
+
 ## Health check (step 5)
 
 - If the user asks you to "look at Task Manager", you can open it with computer use and take a screenshot. **Note:** on an administrator account, Task Manager runs elevated, and Windows UIPI blocks computer use clicks and key presses, so you can only see the default view. Fall back to the performance counters (already built into `health-check.ps1`) and tell the user why. Do not try to work around it.

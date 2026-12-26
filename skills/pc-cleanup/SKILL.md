@@ -1,6 +1,6 @@
 ---
 name: pc-cleanup
-description: Full scan, tiered cleanup, and hardware/software health check for a Windows PC, a Mac, or a Linux computer, plus file organization on Windows, ending with a traceable HTML report. Every step that changes the computer requires the user's explicit confirmation first and is logged, with a way to undo it where possible. Use when the user wants to clean up a PC, Mac or Linux machine, free disk space, says the computer is slow or low on memory, wants to organize the Downloads folder or desktop, check PC health, or see whether anything looks abnormal in Task Manager or Activity Monitor, or asks for a disk cleanup / PC cleaner / Mac cleaner. Also use for Chinese requests such as 「清理電腦」「清理 Mac」「清理 Linux」「釋放磁碟空間」「電腦變慢」「記憶體不夠」「整理下載資料夾／桌面」「檢查電腦健康」「看工作管理員／活動監視器有沒有異常」. Not for servers.
+description: Full scan, tiered cleanup, and hardware/software health check for a Windows PC, a Mac, or a Linux computer, plus file organization and moving large folders to another drive on Windows, ending with a traceable HTML report. Every step that changes the computer requires the user's explicit confirmation first and is logged, with a way to undo it where possible. Use when the user wants to clean up a PC, Mac or Linux machine, free disk space, says the computer is slow or low on memory, wants to organize the Downloads folder or desktop, check PC health, or see whether anything looks abnormal in Task Manager or Activity Monitor, or asks for a disk cleanup / PC cleaner / Mac cleaner. Also use for Chinese requests such as 「清理電腦」「清理 Mac」「清理 Linux」「釋放磁碟空間」「電腦變慢」「記憶體不夠」「整理下載資料夾／桌面」「檢查電腦健康」「看工作管理員／活動監視器有沒有異常」. Not for servers.
 ---
 
 English | [繁體中文](SKILL.zh-TW.md)
@@ -128,6 +128,16 @@ Dry run first, show the numbers, get the approval, then run the same command aga
 **Windows only for now.** The order is: plan, agree on the layout, preview (call out sensitive files), then `organize-apply.ps1 -Plan <plan> -Apply` after the user agrees, verify, and `organize-undo.ps1` to undo. Follow "File organization" in [references/windows-guide.md](references/windows-guide.md).
 
 On macOS and Linux, tell the user this is not available yet. Do not replace it with your own bulk moves; `scan-large-items --roots <folder>` can list what takes space there, and `trash` can move single items the user picks.
+
+#### Moving large folders to another drive
+
+**Windows only for now.** When C: is short of space and the PC has another internal drive, a large folder in the user folder (`.cargo`, `.rustup`, conda, VirtualBox VMs ...) can be moved there, leaving a link (junction) so the original path keeps working. This is a move, not a deletion: never add it to the "deleted" total.
+
+1. `relocate-scan.ps1` (read-only) lists candidates, folders already moved, usable drives and unfinished moves. If an item shows an official way to change its location, suggest that first.
+2. `relocate-apply.ps1 -Path <folder> -DestinationParent <folder on the other drive>` is a dry run. Show the result, ask the user to close related programs, and say explicitly: **the copy on C: is permanently removed only after every file has been verified to match**. After approval, run it again with `-Apply`.
+3. To undo, or to clean up after an interruption: `relocate-undo.ps1 -Record <relocate-*.json>`.
+
+Details and refusals: "Moving large folders to another drive" in [references/windows-guide.md](references/windows-guide.md). On macOS and Linux this is not available; do not imitate it with your own copies and links.
 
 ### 5. Hardware and software health check
 

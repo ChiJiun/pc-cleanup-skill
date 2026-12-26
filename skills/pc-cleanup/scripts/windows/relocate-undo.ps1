@@ -134,7 +134,7 @@ if ($sit -eq 'copy-back') {
 Save-PccRelocateRecord $rec 'undo-removing'
 $left = @([PccRelocate]::Remove($n.DestOld, (Get-PccRelocateManifest $rec -Undo), ''))
 if ([PccRelocate]::Kind($n.Old) -eq 'dir') { $left += @([PccRelocate]::Remove($n.Old, (Get-PccRelocateManifest $rec), '')) }
-$used = [int64][math]::Max(0, $sfree - (Get-PccFreeBytes $S))
+$used = [int64][math]::Max([int64]0, $sfree - (Get-PccFreeBytes $S))
 $sd = $S.Substring(0, 2)
 if (-not $left.Count) { Save-PccRelocateRecord $rec 'undone'; Remove-PccRelocateSideRecord $rec }
 $note = Msg "$sd 實測多佔用 $(Format-PccSize $used)。" "$(Format-PccSize $used) measured as used again on $sd."

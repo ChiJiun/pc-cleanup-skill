@@ -19,6 +19,7 @@
 | 永久刪除快取 | 有 | 只限查證過的快取名單 | 只限查證過的快取名單 |
 | 移到資源回收筒／垃圾桶 | 舊檔、檔案整理時移除的檔案 | 快取、開發產物、個別檔案 | 快取、開發產物、個別檔案 |
 | 檔案整理 | 有 | 還沒有 | 還沒有 |
+| 把大資料夾搬到其他磁碟（留下連結，可以還原） | 有 | 還沒有 | 還沒有 |
 | 已安裝程式、通則掃描、git 專案清單 | 有 | 還沒有 | 還沒有 |
 | 桌面版、MCP server、命令列程式 | 有 | 預覽 | 預覽 |
 
@@ -36,6 +37,7 @@ macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**
 | 分級建議 | A 類低風險快取、B 類要你判斷（虛擬機、模擬器、遊戲、舊環境、程式舊版本、自己用 git 確認過的 git 專案與專案產物）、C 類需系統管理員或只能你自己做 |
 | 清理 | 試跑 → 確認 → 執行；能進資源回收筒就不永久刪除；用官方指令與官方解除安裝程式 |
 | 檔案整理 | 依類型＋主題產生預覽、敏感檔集中並提醒、重複檔以 SHA256 判斷；附還原腳本 |
+| 搬到其他磁碟 | 把使用者資料夾裡的大資料夾（`.cargo`、`.rustup`、conda、VirtualBox VMs 等）從 C 槽搬到另一顆內接磁碟，原位置留下連結，原本的路徑照常可用。每個檔案都以 SHA256 核對過，才移除 C 槽那份；中斷的搬移可以復原或接續。工具有自己的改位置設定時會提示優先使用 |
 | 健康檢查 | CPU 拆解到程式層級、記憶體、SSD 健康、系統磁碟剩餘空間過低、效能設定（電源計畫、儲存空間感知、非微軟服務、TRIM、磁碟最佳化排程、背景應用程式；只給建議，不修改設定）、電池健康度、裝置、Defender、非預期關機、藍色畫面、Windows Update 錯誤碼解讀、重複啟動的殘留程序；可搭配 computer use 檢視工作管理員 |
 | HTML 總整報告 | 清理前後磁碟空間、每個動作的指令／實測釋放量／還原方式、健檢發現、整理統計、所有紀錄檔的 SHA256 |
 
@@ -121,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\health-check.ps1 -Sessi
 powershell -ExecutionPolicy Bypass -File scripts\windows\build-report.ps1 -SessionDir $S
 ```
 
-會改動檔案的腳本（`clean-old-files.ps1`、`clear-folder.ps1`、`organize-apply.ps1`、`organize-undo.ps1`）**不加 `-Apply` 只會試跑**。沒有任何 Windows 腳本會刪除整個 git 專案。
+會改動檔案的腳本（`clean-old-files.ps1`、`clear-folder.ps1`、`organize-apply.ps1`、`organize-undo.ps1`、`relocate-apply.ps1`、`relocate-undo.ps1`）**不加 `-Apply` 只會試跑**。沒有任何 Windows 腳本會刪除整個 git 專案。
 
 macOS、Linux：
 
@@ -153,6 +155,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 - 每個工作階段的資料都在 `%USERPROFILE%\PCCleanup\<時間>\`（Windows）或 `~/PCCleanup/<時間>/`（macOS、Linux）。
 - `actions.jsonl`：每個動作一行，記錄時間、指令、對象、實測釋放量、結果、還原方式。
 - `clean-old-files-*.log`、`organize-plan-*.csv`、`organize-log-*.csv`：逐檔明細。（檔案整理只有 Windows 有。）
+- `relocate-*.json`、`relocate-*-files.csv`（Windows）：資料夾搬到哪裡、進行到哪一步，以及每個檔案的大小與 SHA256。`relocate-undo.ps1` 需要它們，所以還沒搬回之前請保留工作階段資料夾。
 - 檔案整理另外在整理目標底下留一份紀錄資料夾（含 `organize-undo.ps1`；資料夾名稱由規則檔的 `logFolder` 決定，中文規則為 `_整理紀錄`，英文規則為 `_organize-logs`），工作階段資料夾被刪也能還原。
 - 整理紀錄 CSV 中送進資源回收筒的項目，`Final` 欄標記為語言無關的 `(RecycleBin)`；`organize-undo.ps1` 仍可讀取舊版紀錄的 `(資源回收筒)` 標記。
 - `report.html` 列出所有紀錄檔的 SHA256，可以用來確認紀錄沒有被改過。
