@@ -173,11 +173,11 @@ jobs:
         with:
           name: pc-cleanup-${{ needs.build.outputs.version }}-linux-x64
           path: pkg
-      # AppImage 不含顯示驅動的 libEGL（一般桌面都有，runner 沒有）
-      - name: 安裝虛擬螢幕、FUSE 與 libEGL
+      # AppImage 不含顯示驅動的 libEGL、libGLESv2（一般桌面都有，runner 沒有）
+      - name: 安裝虛擬螢幕、FUSE 與顯示函式庫
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb fuse3 imagemagick libegl1
+          sudo apt-get install -y xvfb fuse3 imagemagick libegl1 libgles2
       - name: 一般執行（FUSE 掛載）
         run: |
           app="$PWD/pkg/pc-cleanup-$VERSION-linux-x64.AppImage"
@@ -196,6 +196,8 @@ jobs:
           mounter=$!
           for _ in $(seq 50); do [ -s mount.txt ] && break; sleep 0.2; done
           mnt=$(head -n 1 mount.txt)
+          # 這些要用系統的，包進去會讓新版 Mesa 的系統開不起來（tauri-apps/tauri#15976）
+          if find "$mnt/usr/lib" -name 'libwayland-*' -o -name 'libEGL*' -o -name 'libGL*' | grep .; then exit 1; fi
           cp "$app" other.AppImage
           result=$(APPIMAGE="$PWD/other.AppImage" LD_LIBRARY_PATH="$mnt/usr/lib" "$mnt/usr/bin/pc-cleanup-cli" mcp-config --lang en) && code=0 || code=$?
           kill "$mounter"
