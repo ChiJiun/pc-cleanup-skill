@@ -106,7 +106,8 @@ fn cli_scans_dry_runs_and_never_deletes_without_a_click() {
     }
 
     // 移到垃圾桶也一樣：沒有人按「確定」就不搬
-    let big = home.0.join("big.iso");
+    let big = home.0.join("Downloads/big.iso");
+    std::fs::create_dir_all(big.parent().unwrap()).unwrap();
     std::fs::write(&big, "x").unwrap();
     std::fs::write(Path::new(&session).join("large-items.json"), json!({ "largeFiles": [{ "Path": big, "Bytes": 1 }] }).to_string()).unwrap();
     let args = |apply: bool| json!({ "path": big, "apply": apply }).to_string();

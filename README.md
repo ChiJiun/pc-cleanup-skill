@@ -20,9 +20,11 @@ Docs and script output are available in English and Traditional Chinese (see [La
 | Move to the Recycle Bin / Trash | Old files; organized files | Caches, build artifacts, single files | Caches, build artifacts, single files |
 | File organization | Yes | Not yet | Not yet |
 | Installed programs, general-rule scan, git project list | Yes | Not yet | Not yet |
-| Desktop app, MCP server, command line app | Yes | Not yet | Not yet |
+| Desktop app, MCP server, command line app | Yes | Preview | Preview |
 
-The macOS version has been tested only on GitHub's virtual machines, **not on a real Mac**. The Linux version has been tested on Ubuntu (GitHub's virtual machines and WSL). Servers are not supported.
+The macOS version has been tested only on GitHub's virtual machines, **not on a real Mac**. The Linux scripts have been tested on Ubuntu (GitHub's virtual machines and WSL). Servers are not supported.
+
+**The desktop app on Linux and macOS is a preview:** it has run only on GitHub's virtual machines, and nobody has yet clicked OK in the confirmation dialog and completed a cleanup on a real computer.
 
 ## Features
 
@@ -39,7 +41,19 @@ This table describes the Windows version. For macOS and Linux see the table abov
 
 ## Desktop app (preview)
 
-A standalone Windows app built on the same scripts lives in [`app/`](app/README.md): a cleanup wizard that works without AI, an optional AI assistant (Claude, ChatGPT, Gemini, Grok, Ollama, LM Studio), and an MCP server mode (`pc-cleanup.exe --mcp`). It still runs on Windows only. Every change still requires a Windows confirmation dialog. The app's screens do not show the git project scan or the general-rule scan yet; they are available in the skill and scripts, and to agents through MCP and the command line (`scan_git_projects`, `scan_app_data`). Builds are published as draft GitHub Releases.
+A standalone app for Windows, Linux and macOS, built on the same scripts, lives in [`app/`](app/README.md): a cleanup wizard that works without AI, an optional AI assistant (Claude, ChatGPT, Gemini, Grok, Ollama, LM Studio), and an MCP server mode (`pc-cleanup --mcp`). Every change still requires a click on OK in a native confirmation dialog. The app's screens do not show the git project scan or the general-rule scan yet; on Windows they are available in the skill and scripts, and to agents through MCP and the command line (`scan_git_projects`, `scan_app_data`).
+
+Download it from the [0.3.0 release](https://github.com/ChiJiun/pc-cleanup-skill/releases/tag/app-v0.3.0) ([release notes](docs/releases/0.3.0.md)):
+
+| System | File |
+|---|---|
+| Windows 10 / 11 | `pc-cleanup-0.3.0-windows-x64-setup.exe` (installer) or `pc-cleanup-0.3.0-windows-x64-portable.exe` (no installation) |
+| Windows, command line only | `pc-cleanup-0.3.0-windows-x64-cli.exe` |
+| Debian 12, Ubuntu 22.04 or later | `pc-cleanup-0.3.0-linux-x64.deb` |
+| Other Linux distributions (x86-64) | `pc-cleanup-0.3.0-linux-x64.AppImage` |
+| macOS (Apple silicon and Intel) | `pc-cleanup-0.3.0-macos-universal.dmg` |
+
+Installation steps, how to open the app on macOS for the first time, how to check the files, and how to upgrade from "Windows PC Cleanup" are in [app/README.md](app/README.md#install).
 
 ## Installation
 
@@ -69,13 +83,13 @@ claude plugin install pc-cleanup@pc-cleanup-skill
 - If a command says it cannot find the marketplace, run `claude plugin marketplace list` first and use the name it shows.
 - Restart Claude Code afterwards, or run `/reload-plugins` in a session that is already open.
 - If you copied the folder manually, delete `%USERPROFILE%\.claude\skills\windows-pc-cleanup` and copy `skills/pc-cleanup` instead. If both folders are there, both skills load.
-- Session folders and logs in `%USERPROFILE%\PCCleanup` are kept and still work. The desktop app is not affected: its name, settings, and the MCP server name `windows-pc-cleanup` stay the same, so there is nothing to reconnect.
+- Session folders and logs in `%USERPROFILE%\PCCleanup` are kept and still work. The desktop app was renamed too, and has [its own upgrade steps](app/README.md#upgrading-from-windows-pc-cleanup).
 
 ### Other AI agents (MCP / command line)
 
-The desktop app's `pc-cleanup.exe` also works as an MCP server (`pc-cleanup.exe --mcp`) for Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, VS Code / GitHub Copilot and other MCP clients, and as a console command line (`pc-cleanup-cli.exe`) for agents without MCP. Setup for each agent, timeouts and the safety notes are in [docs/agent-integration.md](docs/agent-integration.md).
+The desktop app also works as an MCP server (`pc-cleanup --mcp`) for Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, VS Code / GitHub Copilot and other MCP clients, and as a console command line (`pc-cleanup-cli`) for agents without MCP. Setup for each agent and system, timeouts and the safety notes are in [docs/agent-integration.md](docs/agent-integration.md).
 
-Changes always need a click on a Windows confirmation dialog. Tool results in MCP and CLI mode are **not** redacted: local paths and file names go to the MCP client unchanged.
+Changes always need a click on a confirmation dialog on the computer itself. Tool results in MCP and CLI mode are **not** redacted: local paths and file names go to the MCP client unchanged.
 
 ## Usage
 
@@ -154,7 +168,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 ```
 
-Tests run only inside a temp folder and never touch your files. Scripts must be saved as **UTF-8 with BOM** (the tests check this). The tests also check that the skill, the plugin and the desktop app share one version number (`common.ps1`, `.claude-plugin/plugin.json`, `app/package.json`, `app/src-tauri/tauri.conf.json`, `app/src-tauri/Cargo.toml`); bump them together.
+Tests run only inside a temp folder and never touch your files. Scripts must be saved as **UTF-8 with BOM** (the tests check this). The tests also check that the skill, the plugin and the desktop app share one version number (`common.ps1`, `pcclib/__init__.py`, `.claude-plugin/plugin.json`, `app/package.json`, and `tauri.conf.json`, `Cargo.toml` and `Cargo.lock` in `app/src-tauri/`); bump them together. `tests/unix/test_version.py` also checks that `docs/releases/<version>.md` exists and that both READMEs name the files of that version.
 
 The desktop app's front end has unit tests too: `cd app && pnpm test`.
 

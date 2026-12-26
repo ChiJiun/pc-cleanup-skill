@@ -20,9 +20,11 @@
 | 移到資源回收筒／垃圾桶 | 舊檔、檔案整理時移除的檔案 | 快取、開發產物、個別檔案 | 快取、開發產物、個別檔案 |
 | 檔案整理 | 有 | 還沒有 | 還沒有 |
 | 已安裝程式、通則掃描、git 專案清單 | 有 | 還沒有 | 還沒有 |
-| 桌面版、MCP server、命令列程式 | 有 | 還沒有 | 還沒有 |
+| 桌面版、MCP server、命令列程式 | 有 | 預覽 | 預覽 |
 
-macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**。Linux 版在 Ubuntu 測過（GitHub 的虛擬機與 WSL）。不支援伺服器。
+macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**。Linux 的腳本在 Ubuntu 測過（GitHub 的虛擬機與 WSL）。不支援伺服器。
+
+**Linux 與 macOS 的桌面版是預覽版**：只在 GitHub 的虛擬機執行過，還沒有人在實際的電腦上按過確認視窗的「確定」並完成清理。
 
 ## 功能
 
@@ -39,12 +41,24 @@ macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**
 
 ## 桌面版（預覽）
 
-[`app/`](app/README.md) 是用同一套腳本做成的 Windows 獨立程式，包含三種用法：
+[`app/`](app/README.md) 是用同一套腳本做成的獨立程式，可以在 Windows、Linux、macOS 使用，包含三種用法：
 - 不需要 AI 的清理精靈。
 - 可選的 AI 助理：Claude、ChatGPT、Gemini、Grok、Ollama、LM Studio。
-- MCP server 模式（`pc-cleanup.exe --mcp`）。
+- MCP server 模式（`pc-cleanup --mcp`）。
 
-桌面版目前仍只支援 Windows。任何改動仍然要經過 Windows 確認視窗。git 專案掃描與通則掃描目前還沒有放進桌面版的畫面，可以透過 skill、腳本，或讓 agent 經 MCP／命令列呼叫（`scan_git_projects`、`scan_app_data`）使用。建置好的版本會以 GitHub Release 草稿發佈。
+任何改動仍然要在原生確認視窗按下「確定」。git 專案掃描與通則掃描還沒有放進桌面版的畫面；在 Windows 上可以透過 skill、腳本，或讓 agent 經 MCP／命令列呼叫（`scan_git_projects`、`scan_app_data`）使用。
+
+從 [0.3.0 的 Release](https://github.com/ChiJiun/pc-cleanup-skill/releases/tag/app-v0.3.0) 下載（[發布說明](docs/releases/0.3.0.md)）：
+
+| 系統 | 檔案 |
+|---|---|
+| Windows 10／11 | `pc-cleanup-0.3.0-windows-x64-setup.exe`（安裝檔）或 `pc-cleanup-0.3.0-windows-x64-portable.exe`（免安裝） |
+| Windows，只要命令列 | `pc-cleanup-0.3.0-windows-x64-cli.exe` |
+| Debian 12、Ubuntu 22.04 以上 | `pc-cleanup-0.3.0-linux-x64.deb` |
+| 其他 Linux 發行版（x86-64） | `pc-cleanup-0.3.0-linux-x64.AppImage` |
+| macOS（Apple 晶片與 Intel） | `pc-cleanup-0.3.0-macos-universal.dmg` |
+
+安裝步驟、macOS 第一次開啟的方法、核對檔案的方法，以及從「Windows PC Cleanup」升級的步驟，見 [app/README.md](app/README.md#安裝)。
 
 ## 安裝
 
@@ -74,13 +88,13 @@ claude plugin install pc-cleanup@pc-cleanup-skill
 - 如果指令說找不到 marketplace，先執行 `claude plugin marketplace list`，用它列出的名稱。
 - 完成後重新啟動 Claude Code，或在已經開著的工作階段執行 `/reload-plugins`。
 - 手動複製的話，刪除 `%USERPROFILE%\.claude\skills\windows-pc-cleanup`，改複製 `skills/pc-cleanup`。兩個資料夾都在時，兩個 skill 都會載入。
-- `%USERPROFILE%\PCCleanup` 裡的工作階段資料夾與紀錄會保留，仍可使用。桌面版不受影響：程式名稱、設定與 MCP server 名稱 `windows-pc-cleanup` 都沒有改，不用重新連結。
+- `%USERPROFILE%\PCCleanup` 裡的工作階段資料夾與紀錄會保留，仍可使用。桌面版也改名了，[升級步驟另外說明](app/README.md#從-windows-pc-cleanup-升級)。
 
 ### 其他 AI agent（MCP／命令列）
 
-桌面版的 `pc-cleanup.exe` 也可以當成 MCP server（`pc-cleanup.exe --mcp`），給 Claude Desktop、Claude Code、OpenAI Codex CLI、Cursor、VS Code／GitHub Copilot 等 MCP 用戶端使用；不支援 MCP 的 agent 可以用輸出 JSON 的主控台命令列工具（`pc-cleanup-cli.exe`）。各 agent 的設定方式、逾時設定與安全說明見 [docs/agent-integration.zh-TW.md](docs/agent-integration.zh-TW.md)。
+桌面版也可以當成 MCP server（`pc-cleanup --mcp`），給 Claude Desktop、Claude Code、OpenAI Codex CLI、Cursor、VS Code／GitHub Copilot 等 MCP 用戶端使用；不支援 MCP 的 agent 可以用輸出 JSON 的主控台命令列工具（`pc-cleanup-cli`）。各 agent 與各系統的設定方式、逾時設定與安全說明見 [docs/agent-integration.zh-TW.md](docs/agent-integration.zh-TW.md)。
 
-任何改動都要在 Windows 確認視窗按下「確定」。MCP 與 CLI 模式的工具結果**不會遮蔽**：本機路徑與檔名會原樣交給 MCP 用戶端。
+任何改動都要在這台電腦的確認視窗按下「確定」。MCP 與 CLI 模式的工具結果**不會遮蔽**：本機路徑與檔名會原樣交給 MCP 用戶端。
 
 ## 使用
 
@@ -157,7 +171,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 ```
 
-測試只在暫存資料夾中進行，不會動到你的檔案。腳本必須存成 **UTF-8 with BOM**（測試會檢查）。測試也會檢查 skill、外掛與桌面版的版本號一致（`common.ps1`、`.claude-plugin/plugin.json`、`app/package.json`、`app/src-tauri/tauri.conf.json`、`app/src-tauri/Cargo.toml`），改版時要一起改。
+測試只在暫存資料夾中進行，不會動到你的檔案。腳本必須存成 **UTF-8 with BOM**（測試會檢查）。測試也會檢查 skill、外掛與桌面版的版本號一致（`common.ps1`、`pcclib/__init__.py`、`.claude-plugin/plugin.json`、`app/package.json`，以及 `app/src-tauri/` 的 `tauri.conf.json`、`Cargo.toml`、`Cargo.lock`），改版時要一起改。`tests/unix/test_version.py` 另外檢查有沒有 `docs/releases/<版本>.md`，以及兩份 README 有沒有列出該版本的檔名。
 
 桌面版前端另有單元測試：`cd app && pnpm test`。
 

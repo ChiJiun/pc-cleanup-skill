@@ -26,7 +26,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec { name: "measure_free", zh: "量測各磁碟目前可用空間。唯讀。", en: "Measure current free space on each disk. Read-only.", schema: obj(json!({}), &[]) },
         ToolSpec { name: "clear_folder", zh: "清空一個快取資料夾的內容（保留資料夾本身；永久刪除，不進垃圾桶）。path 必須是 scan_cleanup_targets 結果中 Action 為 clear-folder 的 Path 或 RealPath。相關程式執行中時會中止。", en: "Empty a cache folder (keeps the folder; deletes permanently, not to the Trash). path must be the Path or RealPath of a scan_cleanup_targets item whose Action is clear-folder. Aborts if related apps are running.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
         ToolSpec { name: "clean_old_files", zh: "刪除快取或暫存資料夾中超過 N 天沒有變動的檔案（預設 7 天；永久刪除，不進垃圾桶）。path 必須是 scan_cleanup_targets 結果中 Action 為 clean-old-files 或 clear-folder 的 Path 或 RealPath。相關程式執行中時會中止。", en: "Delete files unchanged for more than N days in a cache or temp folder (7 days by default; permanent, not to the Trash). path must be the Path or RealPath of a scan_cleanup_targets item whose Action is clean-old-files or clear-folder. Aborts if related apps are running.", schema: obj(json!({ "path": { "type": "string" }, "olderThanDays": { "type": "integer" }, "excludeTopLevel": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
-        ToolSpec { name: "move_to_trash", zh: "把一個檔案或資料夾移到垃圾桶（可以還原；清空垃圾桶後才會釋放空間）。path 必須是目前工作階段的掃描結果列出的項目：scan_cleanup_targets 中 Action 為 trash 的、scan_dev_artifacts 的 items，或 scan_large_items 的 largeFiles；使用中的項目與系統檔不接受。另外還要通過安全檢查，下列都會被拒絕：系統資料夾、整個個人資料夾（文件、下載等，裡面的個別項目可以）、其他使用者的檔案、雲端同步資料夾、機密與設定（.ssh 等）、瀏覽器與信箱等程式資料，以及和垃圾桶不在同一個磁碟的項目。一次一個。", en: "Move one file or folder to the Trash (can be restored; space is freed only after the Trash is emptied). path must be an item listed by a scan in the current session: scan_cleanup_targets items whose Action is trash, scan_dev_artifacts items, or scan_large_items largeFiles; items in use and system files are refused. A safety check also refuses system folders, whole personal folders (Documents, Downloads, ...; single items inside them are fine), other users' files, cloud sync folders, secrets and settings (.ssh, ...), browser, mail and similar app data, and items that are not on the same disk as the Trash. One item per call.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
+        ToolSpec { name: "move_to_trash", zh: "把一個檔案或資料夾移到垃圾桶（可以還原；清空垃圾桶後才會釋放空間）。path 必須是目前工作階段的掃描結果列出的項目：scan_cleanup_targets 中 Action 為 trash 的、scan_dev_artifacts 的 items，或 scan_large_items 的 largeFiles；使用中的項目與系統檔不接受。安全檢查只允許三種位置：快取與暫存、認得出的開發產物（node_modules、target、venv 等），以及下載、桌面、文件、圖片、音樂、影片資料夾裡面的個別項目；其他位置、雲端同步資料夾，以及和垃圾桶不在同一個磁碟的項目都會被拒絕，請使用者自己處理。一次一個。", en: "Move one file or folder to the Trash (can be restored; space is freed only after the Trash is emptied). path must be an item listed by a scan in the current session: scan_cleanup_targets items whose Action is trash, scan_dev_artifacts items, or scan_large_items largeFiles; items in use and system files are refused. The safety check allows only three kinds of places: caches and temp files, recognized build artifacts (node_modules, target, venv, ...), and single items inside the Downloads, Desktop, Documents, Pictures, Music and Movies/Videos folders. Anything else, cloud sync folders, and items that are not on the same disk as the Trash are refused; the user handles those. One item per call.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
         ToolSpec { name: "build_report", zh: "產生這個工作階段的 HTML 總整報告（清理成果、健檢、待決定事項、溯源與還原方式）。", en: "Build the HTML report for this session (results, health, pending items, traceability and undo).", schema: obj(json!({}), &[]) },
         ToolSpec { name: "log_action", zh: "記錄一筆動作到工作階段（例如使用者決定略過或待決定的項目），會出現在報告中。", en: "Record an action in the session (e.g. items the user skipped or left pending); it appears in the report.", schema: obj(json!({ "category": { "type": "string" }, "action": { "type": "string" }, "target": { "type": "string" }, "result": { "type": "string", "enum": RESULTS }, "reversible": { "type": "string", "enum": REVERSIBLE }, "note": { "type": "string" }, "undoHint": { "type": "string" }, "evidence": { "type": "string" }, "command": { "type": "string" }, "bytesFreed": { "type": "integer" } }), &["category", "action"]) },
     ]
@@ -677,13 +677,13 @@ mod tests {
         core.settings.lock().unwrap().lang = "en".into();
         let session = PathBuf::from(run_tool(&core, "start_session", &json!({}), &Origin::Cli).unwrap().output);
         assert!(session.starts_with(&home));
-        for f in ["real/one.iso", "other/one.iso", "real/two.iso", "real/three.iso", "real/target.iso"] {
+        for f in ["Downloads/real/one.iso", "Downloads/other/one.iso", "Downloads/real/two.iso", "Downloads/real/three.iso", "Downloads/real/target.iso"] {
             make(f);
         }
         let up = home.join("up");
-        std::os::unix::fs::symlink(home.join("real"), &up).unwrap();
-        std::os::unix::fs::symlink(home.join("real/target.iso"), home.join("real/link.iso")).unwrap();
-        let listed: Vec<Value> = ["up/one.iso", "up/two.iso", "real/three.iso", "real/link.iso", "Documents"].iter().map(|p| json!({ "Path": home.join(p), "Bytes": 1 })).collect();
+        std::os::unix::fs::symlink(home.join("Downloads/real"), &up).unwrap();
+        std::os::unix::fs::symlink(home.join("Downloads/real/target.iso"), home.join("Downloads/real/link.iso")).unwrap();
+        let listed: Vec<Value> = ["up/one.iso", "up/two.iso", "Downloads/real/three.iso", "Downloads/real/link.iso", "Documents"].iter().map(|p| json!({ "Path": home.join(p), "Bytes": 1 })).collect();
         std::fs::create_dir(home.join("Documents")).unwrap();
         std::fs::write(session.join("large-items.json"), json!({ "largeFiles": listed }).to_string()).unwrap();
         let args = |p: &str| json!({ "path": home.join(p), "apply": true });
@@ -692,32 +692,32 @@ mod tests {
         for d in [Decision::Cancelled, Decision::NotConfirmed("x".into())] {
             let d = std::cell::Cell::new(Some(d));
             let r = run_tool_asking(&core, "move_to_trash", &args("up/one.iso"), &|_, _, _| d.take().unwrap()).unwrap();
-            assert!(r.cancelled && !r.ok && home.join("real/one.iso").is_file(), "{}", r.output);
+            assert!(r.cancelled && !r.ok && home.join("Downloads/real/one.iso").is_file(), "{}", r.output);
         }
         // 腳本會拒絕的（整個個人資料夾）：不問使用者
         let r = run_tool_asking(&core, "move_to_trash", &args("Documents"), &|_, _, _| panic!("不應該問使用者")).unwrap();
         assert_eq!((r.ok, r.outcome), (false, Some("refused")), "{}", r.output);
         // 視窗開著時上層的連結被改指到別的地方：處理的仍是視窗顯示的那個檔案
         let r = run_tool_asking(&core, "move_to_trash", &args("up/one.iso"), &|_, details, _| {
-            assert!(details.iter().any(|d| d.ends_with(&home.join("real/one.iso").to_string_lossy().into_owned())), "{details:?}");
+            assert!(details.iter().any(|d| d.ends_with(&home.join("Downloads/real/one.iso").to_string_lossy().into_owned())), "{details:?}");
             std::fs::remove_file(&up).unwrap();
-            std::os::unix::fs::symlink(home.join("other"), &up).unwrap();
+            std::os::unix::fs::symlink(home.join("Downloads/other"), &up).unwrap();
             Decision::Approved
         })
         .unwrap();
         assert!(r.ok, "{}", r.output);
-        assert!(!home.join("real/one.iso").exists() && home.join("other/one.iso").is_file() && trashed("one.iso"));
+        assert!(!home.join("Downloads/real/one.iso").exists() && home.join("Downloads/other/one.iso").is_file() && trashed("one.iso"));
         // 視窗開著時項目本身被換掉：不執行
-        let three = home.join("real/three.iso");
-        let e = run_tool_asking(&core, "move_to_trash", &args("real/three.iso"), &|_, _, _| {
-            std::fs::rename(home.join("real/two.iso"), &three).unwrap();
+        let three = home.join("Downloads/real/three.iso");
+        let e = run_tool_asking(&core, "move_to_trash", &args("Downloads/real/three.iso"), &|_, _, _| {
+            std::fs::rename(home.join("Downloads/real/two.iso"), &three).unwrap();
             Decision::Approved
         });
         assert!(e.err().unwrap().contains("was replaced"));
-        assert_eq!(std::fs::read_to_string(&three).unwrap(), "real/two.iso");
+        assert_eq!(std::fs::read_to_string(&three).unwrap(), "Downloads/real/two.iso");
         // 項目本身是連結：搬走連結，指到的檔案留著
-        let r = run_tool_asking(&core, "move_to_trash", &args("real/link.iso"), &|_, _, _| Decision::Approved).unwrap();
+        let r = run_tool_asking(&core, "move_to_trash", &args("Downloads/real/link.iso"), &|_, _, _| Decision::Approved).unwrap();
         assert!(r.ok, "{}", r.output);
-        assert!(std::fs::symlink_metadata(home.join("real/link.iso")).is_err() && home.join("real/target.iso").is_file() && trashed("link.iso"));
+        assert!(std::fs::symlink_metadata(home.join("Downloads/real/link.iso")).is_err() && home.join("Downloads/real/target.iso").is_file() && trashed("link.iso"));
     }
 }
