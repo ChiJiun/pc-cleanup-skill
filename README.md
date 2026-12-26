@@ -19,6 +19,7 @@ Docs and script output are available in English and Traditional Chinese (see [La
 | Permanent deletion of caches | Yes | Only caches on a checked list | Only caches on a checked list |
 | Move to the Recycle Bin / Trash | Old files; organized files | Caches, build artifacts, single files | Caches, build artifacts, single files |
 | File organization | Yes | Not yet | Not yet |
+| Move large folders to another drive (leaves a link, can be undone) | Yes | Not yet | Not yet |
 | Installed programs, general-rule scan, git project list | Yes | Not yet | Not yet |
 | Desktop app, MCP server, command line app | Yes | Preview | Preview |
 
@@ -36,6 +37,7 @@ This table describes the Windows version. For macOS and Linux see the table abov
 | Tiered recommendations | Category A: low-risk caches. Category B: your call (VMs, emulators, games, old environments, old app versions, git projects and project artifacts after you check them with git yourself). Category C: needs admin rights or only you can do it |
 | Cleanup | Dry run → confirm → apply. Uses the Recycle Bin instead of permanent deletion whenever possible. Uses official commands and official uninstallers |
 | File organization | Previews a by-type + by-topic layout, gathers sensitive files in one place and flags them, detects duplicates by SHA256; comes with an undo script |
+| Move to another drive | Moves large folders in your user folder (`.cargo`, `.rustup`, conda, VirtualBox VMs ...) from C: to another internal drive and leaves a link, so the original path keeps working. Every file is verified by SHA256 before the copy on C: is removed; an interrupted move can be undone or finished. Points out the tool's own setting where there is one |
 | Health check | CPU broken down by program, memory, SSD health, low free space on the system drive, performance settings (power plan, Storage Sense, third-party services, TRIM, optimize schedule, background apps; advice only, nothing is changed), battery wear, devices, Defender, unexpected shutdowns, blue screens, Windows Update error codes explained, duplicated leftover processes; can use computer use to look at Task Manager |
 | HTML report | Disk space before and after, the command / measured space freed / undo method for every action, health findings, organization stats, and SHA256 of every log file |
 
@@ -118,7 +120,7 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\health-check.ps1 -Sessi
 powershell -ExecutionPolicy Bypass -File scripts\windows\build-report.ps1 -SessionDir $S
 ```
 
-Scripts that change files (`clean-old-files.ps1`, `clear-folder.ps1`, `organize-apply.ps1`, `organize-undo.ps1`) **only do a dry run unless you add `-Apply`**. No Windows script ever deletes a whole git repository.
+Scripts that change files (`clean-old-files.ps1`, `clear-folder.ps1`, `organize-apply.ps1`, `organize-undo.ps1`, `relocate-apply.ps1`, `relocate-undo.ps1`) **only do a dry run unless you add `-Apply`**. No Windows script ever deletes a whole git repository.
 
 macOS and Linux:
 
@@ -150,6 +152,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 - Each session's data is stored in `%USERPROFILE%\PCCleanup\<timestamp>\` (Windows) or `~/PCCleanup/<timestamp>/` (macOS, Linux).
 - `actions.jsonl`: one line per action, recording the time, command, target, measured space freed, result, and how to undo it.
 - `clean-old-files-*.log`, `organize-plan-*.csv`, `organize-log-*.csv`: per-file details. (File organization is Windows only.)
+- `relocate-*.json`, `relocate-*-files.csv` (Windows): where a folder was moved, how far the move got, and the size and SHA256 of every file. `relocate-undo.ps1` uses the JSON file; a copy is kept next to the new location in case the session folder is deleted.
 - File organization also leaves a log folder inside the organized folder (including `organize-undo.ps1`; the folder name comes from `logFolder` in the rules file, `_整理紀錄` in the Chinese rules, `_organize-logs` in the English rules), so changes can be undone even if the session folder is deleted.
 - In the organize log CSV, items sent to the Recycle Bin are marked `(RecycleBin)` in the `Final` column, regardless of language. `organize-undo.ps1` still reads the legacy `(資源回收筒)` marker in older logs.
 - `report.html` lists the SHA256 of every log file, so you can verify the logs have not been altered.

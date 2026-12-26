@@ -11,8 +11,8 @@ describe("i18n", () => {
           const s = translate(lang, k, undefined, platform);
           expect(s.trim(), k).not.toBe("");
           expect(placeholders(s), k).toEqual(placeholders(translate(lang, k)));
-          // 檔案整理只有 Windows 有，其他平台不會顯示
-          if (!k.startsWith("organize.")) expect(s, `${platform} ${k}`).not.toMatch(/Windows|資源回收筒|Recycle Bin|PowerShell|認證管理員|C 槽|C: drive|\bexe\b/);
+          // 檔案整理與搬到其他磁碟只有 Windows 有，其他平台不會顯示
+          if (!k.startsWith("organize.") && !k.startsWith("relocate.")) expect(s, `${platform} ${k}`).not.toMatch(/Windows|資源回收筒|Recycle Bin|PowerShell|認證管理員|C 槽|C: drive|\bexe\b/);
         }
       }
     }

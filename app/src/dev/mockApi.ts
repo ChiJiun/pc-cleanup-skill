@@ -75,6 +75,16 @@ const mockData: Partial<Record<ToolName, () => ToolResult>> = {
       ],
     }),
   organize_apply: () => ok(null, "成功 3、失敗 0、略過 0。\n還原用的紀錄與腳本另存在：C:\\Users\\mock\\Downloads\\_整理紀錄"),
+  relocate_scan: () =>
+    ok({
+      items: [
+        { Name: "Cargo", Path: "C:\\Users\\mock\\.cargo", Status: "candidate", Bytes: 6.1 * GB, Files: 41200, Target: "", TargetExists: true, Record: "", Reason: "", Official: "環境變數 CARGO_HOME", RunningApps: [] },
+        { Name: "VirtualBox", Path: "C:\\Users\\mock\\VirtualBox VMs", Status: "candidate", Bytes: 38 * GB, Files: 12, Target: "", TargetExists: true, Record: "", Reason: "", Official: "", RunningApps: ["VirtualBox"] },
+        { Name: "rustup", Path: "C:\\Users\\mock\\.rustup", Status: "moved", Bytes: 0, Files: 0, Target: "D:\\Moved\\.rustup", TargetExists: true, Record: "C:\\mock\\sessions\\20261115-120000\\relocate-20261115-121500-0123abcd.json", Reason: "", Official: "", RunningApps: [] },
+      ],
+      destinations: [{ Drive: "D:", Usable: true, Reason: "", FreeBytes: 410 * GB }],
+      unfinished: [],
+    }),
   build_report: () => ok({ reportPath: "C:\\mock\\sessions\\20261115-120000\\report.html" }, "報告已產生"),
 };
 
@@ -84,7 +94,7 @@ let chatTurn = 0;
 function mockPlatform(): Pick<AppInfo, "platform" | "tools" | "python"> {
   const q = new URLSearchParams(window.location.search);
   const p = q.get("platform");
-  if (p !== "linux" && p !== "macos") return { platform: "windows", tools: ["organize_plan"], python: null };
+  if (p !== "linux" && p !== "macos") return { platform: "windows", tools: ["organize_plan", "relocate_scan"], python: null };
   const found = q.get("python") !== "0";
   return { platform: p, tools: ["move_to_trash"], python: { found, path: found ? "/usr/bin/python3" : null, version: found ? "3.12.3" : null } };
 }

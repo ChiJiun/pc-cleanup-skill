@@ -501,7 +501,7 @@ mod tests {
             assert_eq!(a["readOnlyHint"], !mutating && name != "log_action", "{name}");
             assert_eq!(a.get("destructiveHint").and_then(Value::as_bool), if mutating { Some(true) } else if name == "log_action" { Some(false) } else { None }, "{name}");
         }
-        assert_eq!(list.len(), if cfg!(windows) { 20 } else { 15 });
+        assert_eq!(list.len(), if cfg!(windows) { 23 } else { 15 });
     }
 
     #[test]

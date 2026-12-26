@@ -1,4 +1,4 @@
-// 清理精靈：掃描 → 摘要 → 清理 → 整理下載資料夾（可略過；只有 Windows 有）→ 報告。不需要 AI 也能完整使用。
+// 清理精靈：掃描 → 摘要 → 清理 → 整理下載資料夾、搬到其他磁碟（可略過；只有 Windows 有）→ 報告。不需要 AI 也能完整使用。
 import { useEffect, useMemo, useState } from "react";
 import type { CleanupTarget, CleanupTargets, Health, OrganizePlan, Overview, ToolName, ToolResult } from "../api";
 import { api } from "../backend";
@@ -18,6 +18,7 @@ import {
 } from "../cleanup";
 import { CleanupTable } from "../components/CleanupTable";
 import { PlanTable } from "../components/PlanTable";
+import { RelocateSection } from "../components/RelocateSection";
 import { DriveList, FindingList, OverviewInfo } from "../components/SystemSummary";
 import { ErrorBanner, ErrorLinesNote, Notice, OutputBox, Spinner, StatusPill } from "../components/common";
 import { dirname, errorText, formatBytes, formatSeconds, isObject } from "../format";
@@ -37,9 +38,10 @@ interface ScanStep {
 type CleanPhase = "select" | "previewing" | "preview" | "running" | "done";
 type OrgPhase = "idle" | "planning" | "planned" | "applying" | "done" | "skipped";
 
-/** canOrganize：這個平台有沒有檔案整理功能；沒有時整段不顯示 */
-export function Wizard({ canOrganize }: { canOrganize: boolean }) {
+/** canOrganize、canRelocate：這個平台有沒有檔案整理、搬到其他磁碟的功能；沒有時整段不顯示 */
+export function Wizard({ canOrganize, canRelocate }: { canOrganize: boolean; canRelocate: boolean }) {
   const { t } = useI18n();
+  const [relocating, setRelocating] = useState(false);
 
   // ---- 掃描 ----
   const [steps, setSteps] = useState<ScanStep[]>([]);
@@ -83,6 +85,7 @@ export function Wizard({ canOrganize }: { canOrganize: boolean }) {
     cleanPhase === "running" ||
     orgPhase === "planning" ||
     orgPhase === "applying" ||
+    relocating ||
     reportBusy;
 
   useEffect(() => {
@@ -641,11 +644,23 @@ export function Wizard({ canOrganize }: { canOrganize: boolean }) {
         </section>
       )}
 
-      {/* 5. 報告 */}
-      {ready && (
+      {/* 5. 搬到其他磁碟（只有 Windows 有） */}
+      {ready && canRelocate && (
         <section className="card">
           <h2>
             <span className="step-no">{canOrganize ? 5 : 4}</span>
+            {t("wizard.relocateTitle")}
+            <span className="tag">{t("common.optional")}</span>
+          </h2>
+          <RelocateSection disabled={busy && !relocating} onBusyChange={setRelocating} />
+        </section>
+      )}
+
+      {/* 6. 報告 */}
+      {ready && (
+        <section className="card">
+          <h2>
+            <span className="step-no">{4 + (canOrganize ? 1 : 0) + (canRelocate ? 1 : 0)}</span>
             {t("wizard.reportTitle")}
           </h2>
           <p className="muted">{t("report.desc")}</p>

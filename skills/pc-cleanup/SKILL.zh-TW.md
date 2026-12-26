@@ -1,6 +1,6 @@
 ---
 name: pc-cleanup
-description: 在 Windows 電腦、Mac 或 Linux 電腦上做完整掃描、分級清理與軟硬體健康檢查，Windows 另有檔案整理，最後產生可溯源的 HTML 總整報告。每一個會改動電腦的步驟都要先取得使用者確認，並留下紀錄，能還原的附還原方式。當使用者說「清理電腦」「清理 Mac」「清理 Linux」「釋放磁碟空間」「電腦變慢」「記憶體不夠」「整理下載資料夾／桌面」「檢查電腦健康」「看工作管理員／活動監視器有沒有異常」，或要求 disk cleanup / PC cleaner / Mac cleaner 時使用。不適用於伺服器。
+description: 在 Windows 電腦、Mac 或 Linux 電腦上做完整掃描、分級清理與軟硬體健康檢查，Windows 另有檔案整理與把大資料夾搬到其他磁碟，最後產生可溯源的 HTML 總整報告。每一個會改動電腦的步驟都要先取得使用者確認，並留下紀錄，能還原的附還原方式。當使用者說「清理電腦」「清理 Mac」「清理 Linux」「釋放磁碟空間」「電腦變慢」「記憶體不夠」「整理下載資料夾／桌面」「檢查電腦健康」「看工作管理員／活動監視器有沒有異常」，或要求 disk cleanup / PC cleaner / Mac cleaner 時使用。不適用於伺服器。
 ---
 
 [English](SKILL.md) | 繁體中文
@@ -130,6 +130,16 @@ S="$(python3 scripts/unix/pc_cleanup.py new-session --lang zh-TW)"   # 印出工
 **目前只有 Windows 有。** 順序是：產生計畫、和使用者確認整理方式、給預覽（敏感檔要特別點出來）、使用者同意後執行 `organize-apply.ps1 -Plan <計畫> -Apply`、驗證，要還原就用 `organize-undo.ps1`。照 [references/zh-TW/windows-guide.md](references/zh-TW/windows-guide.md) 的「檔案整理」進行。
 
 在 macOS、Linux 上，告訴使用者目前還沒有這個功能，不要自己大量搬移檔案來代替。可以用 `scan-large-items --roots <資料夾>` 列出那裡占空間的東西，再用 `trash` 移走使用者挑的個別項目。
+
+#### 把大資料夾搬到其他磁碟
+
+**目前只有 Windows 有。** C 槽空間不足、而且電腦有另一顆內接磁碟時，可以把使用者資料夾裡的大資料夾（`.cargo`、`.rustup`、conda、VirtualBox VMs 等）搬過去，原位置留下連結（junction），原本的路徑照常可用。這是搬移，不是刪除，不要算進「刪除」的合計。
+
+1. `relocate-scan.ps1`（唯讀）列出可以搬的、已經搬走的、可用的磁碟與沒有完成的搬移。項目有官方的改位置方式時，優先建議官方方式。
+2. `relocate-apply.ps1 -Path <資料夾> -DestinationParent <另一顆磁碟上的資料夾>` 先試跑。把結果給使用者看，請他關閉相關程式，並明講：**核對內容相同後才移除 C 槽那份（永久移除）**。同意後再加 `-Apply` 執行。
+3. 要還原，或處理中斷的搬移：`relocate-undo.ps1 -Record <relocate-*.json>`。
+
+細節與會拒絕的情況見 [references/zh-TW/windows-guide.md](references/zh-TW/windows-guide.md) 的「把大資料夾搬到其他磁碟」。macOS、Linux 沒有這個功能，不要自己複製檔案、建連結來代替。
 
 ### 5. 軟硬體健康檢查
 

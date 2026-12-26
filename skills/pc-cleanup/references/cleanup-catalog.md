@@ -33,6 +33,7 @@ Risk levels: **A** = cache / temp, rebuilds automatically after deletion; **B** 
 | Android emulators (BlueStacks, LDPlayer, etc.) | B | Official uninstaller | Apps and data inside the emulator are deleted too; BlueStacks also has BlueStacks Services, which must be removed separately |
 | Games | B | Remove via the launcher (Steam, Battle.net, Riot Client) or the registered `UninstallString` | After removing VALORANT, the Riot Vanguard anti-cheat driver is still installed; ask about it separately |
 | Installers, duplicates, and already-extracted archives in Downloads | B | `organize-plan.ps1` → confirm → `organize-apply.ps1` | Sent to the Recycle Bin; VPN and certificate installers are kept by default |
+| Large folders that are still needed (`.cargo`, `.rustup`, conda, VMs ...) | B | `relocate-scan.ps1` → confirm → `relocate-apply.ps1` | Moved to another drive, **not deleted**: space is freed on C: and used on the other drive. Prefer the tool's own setting; see "Moving large folders to another drive" in [windows-guide.md](windows-guide.md) |
 | Recycle Bin | B | `Clear-RecycleBin -Force` | Permanent deletion; confirm separately |
 | Windows Update cache, `C:\Windows\Temp` | C | Settings > System > Storage > Temporary files | Needs administrator rights |
 

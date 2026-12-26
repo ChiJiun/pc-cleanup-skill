@@ -35,6 +35,9 @@ static FILES: &[(&str, &str, &[u8])] = embed![
     "scripts/windows" / "organize-plan.ps1",
     "scripts/windows" / "organize-apply.ps1",
     "scripts/windows" / "organize-undo.ps1",
+    "scripts/windows" / "relocate-scan.ps1",
+    "scripts/windows" / "relocate-apply.ps1",
+    "scripts/windows" / "relocate-undo.ps1",
     "scripts/windows" / "build-report.ps1",
     "scripts/windows" / "log-action.ps1",
     "assets" / "organize-rules.default.json",
@@ -157,6 +160,9 @@ pub fn run(root: &Path, script: &str, args: &[PsArg]) -> Result<RunOutput, Strin
         // Get-FileHash 等指令就變成「找不到」：報告少了 SHA256、整理計畫找不到重複檔，腳本卻照樣結束在 0。
         // 沒有這個變數時，5.1 會自己組出預設的模組路徑（內嵌腳本只用 Windows 內建的模組）
         .env_remove("PSModulePath")
+        // 只給 tests\run-tests.ps1 用的開關（允許在同一顆磁碟上測試搬移），桌面版不能受影響
+        .env_remove("PCC_TEST_RELOCATE_ROOT")
+        .env_remove("PCC_TEST_RELOCATE_STOP")
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()

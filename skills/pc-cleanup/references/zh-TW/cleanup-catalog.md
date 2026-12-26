@@ -33,6 +33,7 @@
 | Android 模擬器（BlueStacks、LDPlayer 等） | B | 官方解除安裝程式 | 模擬器內的 App 與資料會一起刪除；BlueStacks 另有 BlueStacks Services 要分開移除 |
 | 遊戲 | B | 從啟動器（Steam、Battle.net、Riot Client）或登錄的 `UninstallString` 移除 | 移除 VALORANT 後，Riot Vanguard 反作弊驅動仍在，要另外詢問 |
 | Downloads 安裝檔、重複檔、已解壓縮的壓縮檔 | B | `organize-plan.ps1` → 確認 → `organize-apply.ps1` | 送資源回收筒；VPN、憑證類安裝檔預設保留 |
+| 還需要的大資料夾（`.cargo`、`.rustup`、conda、虛擬機等） | B | `relocate-scan.ps1` → 確認 → `relocate-apply.ps1` | 搬到其他磁碟，**不是刪除**：釋放的是 C 槽，占用的是另一顆磁碟。優先用工具自己的設定；見 [windows-guide.md](windows-guide.md) 的「把大資料夾搬到其他磁碟」 |
 | 資源回收筒 | B | `Clear-RecycleBin -Force` | 永久刪除，單獨確認 |
 | Windows Update 快取、`C:\Windows\Temp` | C | 設定 > 系統 > 儲存空間 > 暫存檔案 | 需要系統管理員 |
 

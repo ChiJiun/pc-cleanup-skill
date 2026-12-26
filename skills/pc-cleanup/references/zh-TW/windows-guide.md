@@ -83,6 +83,44 @@
 
 `organize-plan.ps1` 只會印出敏感檔的數量和去處，不印檔名；需要確認時請使用者自己打開計畫 CSV 查看。
 
+## 把大資料夾搬到其他磁碟
+
+腳本：`relocate-scan.ps1`、`relocate-apply.ps1`、`relocate-undo.ps1`。資料夾會放在 `<DestinationParent>\<資料夾名稱>`，原位置變成指向它的 junction。
+
+**有官方設定時優先用官方方式**，不必依賴連結：
+
+| 工具 | 官方方式 |
+|---|---|
+| Cargo、rustup | `CARGO_HOME`、`CARGO_TARGET_DIR`（[Cargo](https://doc.rust-lang.org/cargo/reference/environment-variables.html)）、`RUSTUP_HOME`（[rustup](https://rust-lang.github.io/rustup/environment-variables.html)） |
+| elan（Lean） | `ELAN_HOME`（[Lean](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Managing-Toolchains-with-Elan)） |
+| Maven、Gradle、NuGet | `settings.xml` 的 `<localRepository>`（[Maven](https://maven.apache.org/guides/mini/guide-configuring-maven.html)）、`GRADLE_USER_HOME`（[Gradle](https://docs.gradle.org/current/userguide/directory_layout.html)）、`NUGET_PACKAGES`（[NuGet](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders)） |
+| Hugging Face、Ollama | `HF_HOME`（[Hugging Face](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables)）、`OLLAMA_MODELS`（[Ollama](https://docs.ollama.com/windows)） |
+| npm、uv、pip | `npm config set cache <路徑>`（[npm](https://docs.npmjs.com/cli/v11/using-npm/config)）、`UV_CACHE_DIR`（[uv](https://docs.astral.sh/uv/reference/environment/)）、`PIP_CACHE_DIR`（[pip](https://pip.pypa.io/en/stable/cli/pip/)） |
+| conda | `.condarc` 的 `pkgs_dirs`、`envs_dirs`（[conda](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)） |
+| Android 模擬器 | `ANDROID_AVD_HOME`（[Android](https://developer.android.com/tools/variables)） |
+| VirtualBox | VirtualBox 管理員的「移動」，或 `VBoxManage movevm`（[VirtualBox](https://docs.oracle.com/en/virtualization/virtualbox/6.0/user/vboxmanage-movevm.html)） |
+| OneDrive | 取消連結這台電腦，重新設定時選新的位置（[Microsoft](https://support.microsoft.com/office/change-the-location-of-your-onedrive-folder-f386fb81-1461-40a7-be2c-712676b2c4ae)） |
+| Steam 遊戲 | 在 Steam「設定 > 儲存空間」新增磁碟，再移動遊戲 |
+| 文件、下載、圖片等 | 資料夾的「內容 > 位置」 |
+
+**搬移的順序。** 檢查 → 複製並逐檔核對（相對路徑、數量、大小、時間、屬性、SHA256）→ 原位置改名（裡面有任何東西開著就會失敗，搬移停止）→ 再確認複製期間原本那份沒有變動 → 建立 junction 並經由它讀一遍 → 永久移除已核對過的原本那份 → 寫紀錄。連結建立之前失敗時，不論原本那份期間有沒有變動，都會改回原名。同時只能有一個搬移或還原在執行；程序結束時（包括當掉）Windows 會自動放開鎖，不必手動處理。
+
+**移除其中一份。** 不採信紀錄檔或逐檔清單。移除每個檔案的當下，都會開啟兩邊，確認另一邊有獨立（不是同一個檔案，也不是經由連結看到的）而且內容相同的一份。原本那份只要有任何一項對不起來，就整份都不移除：腳本會列出缺少或不同的檔案、兩份各在哪裡，結束代碼是 1。把列出的內容告訴使用者，由使用者決定；不要替使用者刪掉留下來的資料夾。
+
+**會拒絕的情況**（都會印出原因）：
+
+- 位置：使用者自己的資料夾以外的地方（Windows、Program Files、ProgramData、其他帳號、C 槽根目錄的其他資料夾）；整個使用者資料夾；整個 `AppData`（程式更新與沙箱可能因連結而失敗）；雲端同步資料夾；桌面、文件、下載等資料夾本身（它們的子資料夾可以）；`.ssh`、`.gnupg`、`.aws`、`.azure`、`.kube`、`.docker`；工作階段資料夾。
+- 內容：裡面有任何連結（含 WSL 建立的）、內容只在雲端的檔案、稀疏檔、NTFS 壓縮、EFS 加密、讀不到的檔案、正以寫入模式開著的檔案、另一個名稱在資料夾外面的硬連結、資料夾上的替代資料流、區分大小寫的資料夾。資料夾內部的硬連結、檔案的替代資料流、唯讀與隱藏屬性、存取權限都會保留。「存取權限」只包含存取控制清單（DACL），不含擁有者與稽核設定（SACL），所以複製出來的檔案擁有者是執行腳本的帳號。
+- 目的地：同一顆磁碟、網路磁碟或 UNC、NTFS／ReFS 以外的檔案系統、已經存在的資料夾、經過連結的路徑、和其他搬移重疊的位置（還沒完成，或已完成而且連結還在用）、空間不足（搬完要留 5%，最少 2 GB、最多 20 GB）。外接磁碟預設拒絕，因為拔掉後連結會失效；使用者明確接受時才加 `-AllowExternal`，桌面版不提供。
+- Windows 容器資料（`...\Microsoft\Windows\Containers`）：來源在裡面、來源裡面含有它、目的地在裡面都拒絕。腳本不會進入（列舉它會洩漏核心記憶體），掃描把它列在 `skippedRoots`。
+- 看起來有程式正在使用。腳本會列出名稱與 PID，由使用者自己關閉。
+
+**中斷之後**（斷電、當機）：執行 `relocate-scan.ps1`，會列出沒有完成的搬移與狀態。先試跑 `relocate-undo.ps1 -Record <檔案>`：它會看磁碟上實際的狀況，說明會做什麼（複製回來、把原本那份改回原名，或只清理殘留）。狀態是 `removing` 代表連結已經能用，`relocate-apply.ps1 -Record <檔案> -Apply` 會重新核對新位置，再完成搬移。留下的資料夾名稱是 `<資料夾>.pcc-old-<id>` 或 `<資料夾>.pcc-restoring-<id>`，執行還原腳本之前不要自己刪除。
+
+**還原**會把目前的內容（包括搬走之後新增的檔案）複製回來並核對，再移除連結與另一顆磁碟上那份。C 槽要有足夠空間。
+
+紀錄是工作階段資料夾裡的 `relocate-*.json` 與 `relocate-*-files.csv`；JSON 另外在新位置旁邊留一份 `<資料夾>.pcc-relocate.json`。工作階段資料夾不見時，`-Record` 可以改給這一份（`-SessionDir` 用任何一個工作階段資料夾），還原不需要原本的逐檔清單。桌面版只接受自己工作階段資料夾內的紀錄，這種情況請用腳本。磁碟不見時，腳本會說明並且不改動任何東西。
+
 ## 健康檢查（第 5 步）
 
 - 使用者要求「看工作管理員」時，可以用 computer use 打開工作管理員並截圖。**注意：** 系統管理員帳號下的工作管理員是以提高的權限執行，Windows 的 UIPI 會擋掉 computer use 的點擊與按鍵，所以只能看到預設畫面。這時改用效能計數器（`health-check.ps1` 已內建）補足，並告訴使用者原因。不要嘗試繞過。

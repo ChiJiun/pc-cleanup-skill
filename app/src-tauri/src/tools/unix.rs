@@ -4,7 +4,7 @@
 //! - clear_folder／clean_old_files 只能處理最近一次 scan_cleanup_targets 列出、且標示可自動處理的資料夾。
 //! - move_to_trash 只能處理掃描結果列出的單一項目，不接受使用中的項目與系統檔。
 //! - 不認得的參數一律拒絕：例如 Windows 才有的 recycle=true 如果默默忽略，會變成永久刪除。
-//! - Windows 的 scan_installed_apps、scan_git_projects、scan_app_data、organize_* 在這裡沒有對應的腳本，所以不列出。
+//! - Windows 的 scan_installed_apps、scan_git_projects、scan_app_data、organize_*、relocate_* 在這裡沒有對應的腳本，所以不列出。
 
 use super::*;
 use crate::confirm::{self, Decision, one_line};
@@ -539,7 +539,7 @@ mod tests {
     fn windows_only_tools_are_not_offered() {
         let names: Vec<&str> = specs().iter().map(|t| t.name).collect();
         assert_eq!(names.len(), 15);
-        for n in ["organize_plan", "organize_apply", "organize_undo", "scan_installed_apps", "scan_git_projects", "scan_app_data"] {
+        for n in ["organize_plan", "organize_apply", "organize_undo", "relocate_scan", "relocate_apply", "relocate_undo", "scan_installed_apps", "scan_git_projects", "scan_app_data"] {
             assert!(!names.contains(&n), "{n}");
             assert!(run_tool(&Core::new(), n, &json!({}), &Origin::Mcp).is_err(), "{n}");
         }
