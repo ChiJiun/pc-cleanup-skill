@@ -125,9 +125,11 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
   const cdLabel = !cd
     ? null
     : cd.connected
-      ? cd.pointsToThisExe
-        ? { cls: "pill-ok", text: t("connect.cd.connected") }
-        : { cls: "pill-pending", text: t("connect.cd.stale") }
+      ? !cd.pointsToThisExe
+        ? { cls: "pill-pending", text: t("connect.cd.stale") }
+        : cd.legacyName
+          ? { cls: "pill-pending", text: t("connect.cd.legacy") }
+          : { cls: "pill-ok", text: t("connect.cd.connected") }
       : { cls: "pill-pending", text: t("connect.cd.notConnected") };
 
   return (
@@ -172,7 +174,7 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
       )}
       {cd?.found && !cd.invalidJson && (
         <div className="actions">
-          {(!cd.connected || !cd.pointsToThisExe) && (
+          {(!cd.connected || !cd.pointsToThisExe || cd.legacyName) && (
             <button type="button" className="btn-primary" onClick={() => claudeDesktop(true)} disabled={cdBusy}>
               {cd.connected ? t("connect.cd.reconnect") : t("connect.cd.add")}
             </button>

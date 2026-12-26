@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! pc-cleanup.exe --cli list-tools [--lang en|zh-TW]
+//! pc-cleanup.exe --cli mcp-config [--lang en|zh-TW]
 //! pc-cleanup.exe --cli <工具名> [--json '<JSON 物件>' | --json - | --json-file <檔案>] [--arg 鍵=值 ...]
 //!                [--session <工作階段資料夾>|latest] [--lang en|zh-TW]
 //! ```
@@ -28,7 +29,7 @@ pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_CANCELLED: i32 = 3;
 
 fn usage() -> String {
-    format!("usage: {CLI_EXE} list-tools | {CLI_EXE} <tool> [--json '<object>' | --json - | --json-file <path>] [--arg key=value ...] [--session <dir>|latest] [--lang en|zh-TW]")
+    format!("usage: {CLI_EXE} list-tools | {CLI_EXE} mcp-config | {CLI_EXE} <tool> [--json '<object>' | --json - | --json-file <path>] [--arg key=value ...] [--session <dir>|latest] [--lang en|zh-TW]")
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -168,6 +169,13 @@ pub(crate) fn execute(core: &Core, argv: &[String], stdin: &mut dyn Read) -> (Va
     };
     match p.command.as_str() {
         "list-tools" => return (list_tools(core), EXIT_OK),
+        // 給 MCP 用戶端的設定片段，和桌面版「設定 → MCP」顯示的相同；只輸出，不寫進任何檔案
+        "mcp-config" => {
+            return match crate::connect::mcp_config(core.lang() != "en") {
+                Ok(c) => (json!({ "ok": true, "config": c }), EXIT_OK),
+                Err(e) => (json!({ "ok": false, "error": e }), EXIT_FAILED),
+            };
+        }
         "help" | "--help" => return (json!({ "ok": true, "usage": usage() }), EXIT_OK),
         _ => {}
     }

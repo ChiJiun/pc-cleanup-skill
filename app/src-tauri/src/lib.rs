@@ -145,7 +145,7 @@ async fn open_session_path(path: String) -> Result<(), String> {
     if platform::is_launchable_dir(&p) || p.is_file() && !["html", "csv", "json", "jsonl", "log", "txt", "xml"].contains(&ext.as_str()) {
         return Err("this file type cannot be opened from the app".into());
     }
-    tauri_plugin_opener::open_path(p, None::<&str>).map_err(|e| e.to_string())
+    platform::open_external(&p.to_string_lossy())
 }
 
 #[tauri::command]
@@ -153,7 +153,7 @@ async fn open_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") || url.chars().any(|c| c.is_whitespace() || c == '"') {
         return Err("only https URLs are allowed".into());
     }
-    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+    platform::open_external(&url)
 }
 
 /// 用 OpenRouter 登入：開瀏覽器 → 使用者登入並同意 → 本機接收授權碼 → 換成 API key 存進系統的金鑰儲存區，並切換到 OpenRouter
@@ -163,7 +163,7 @@ async fn openrouter_login(state: St<'_>) -> Result<(), String> {
     settings::check_key_store(zh)?;
     let _guard = connect::LoginGuard::acquire(zh)?;
     let pending = connect::start_login()?;
-    tauri_plugin_opener::open_url(pending.auth_url.clone(), None::<&str>).map_err(|e| e.to_string())?;
+    platform::open_external(&pending.auth_url)?;
     let (pending, code) = tauri::async_runtime::spawn_blocking(move || {
         let c = connect::wait_for_code(&pending, zh);
         (pending, c)
@@ -220,10 +220,7 @@ async fn detect_local_models(state: St<'_>) -> Result<Vec<connect::LocalServer>,
 
 #[tauri::command]
 async fn mcp_config(state: St<'_>) -> Result<String, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    platform::check_exe_location(&exe, state.lang() != "en")?;
-    let cfg = serde_json::json!({ "mcpServers": { "windows-pc-cleanup": { "command": exe, "args": ["--mcp"] } } });
-    serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())
+    serde_json::to_string_pretty(&connect::mcp_config(state.lang() != "en")?).map_err(|e| e.to_string())
 }
 
 /// 無視窗模式共用：載入設定，再套用命令列的 --lang en|zh-TW（只影響這次執行，不寫回設定）
@@ -242,9 +239,23 @@ pub fn run_mcp(args: &[String]) {
     mcp::serve(headless_core(args));
 }
 
-/// pc-cleanup.exe --cli ...：args 是 --cli 之後的參數，回傳結束代碼
-pub fn run_cli(args: &[String]) -> i32 {
+/// pc-cleanup.exe --cli ...：args 是 --cli 之後的參數，回傳結束代碼。standalone：目前執行的是主控台版 pc-cleanup-cli
+pub fn run_cli(args: &[String], standalone: bool) -> i32 {
+    if standalone {
+        connect::set_standalone_cli();
+    }
+    platform::restore_current_dir();
     cli::run(&headless_core(args), args)
+}
+
+/// 唯一的參數是 --version 時印出版本並回傳結束代碼
+pub fn print_version(args: &[String]) -> Option<i32> {
+    if args != ["--version"] {
+        return None;
+    }
+    platform::attach_parent_console();
+    println!("pc-cleanup {}", env!("CARGO_PKG_VERSION"));
+    Some(0)
 }
 
 /// Linux／macOS 用同一個執行檔再開一個行程顯示確認視窗（見 confirm/unix.rs）。

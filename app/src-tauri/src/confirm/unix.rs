@@ -75,6 +75,8 @@ fn clean_command(exe: &Path) -> Command {
             cmd.env(k, v);
         }
     }
+    // AppImage 的 GTK 變數不沿用繼承來的值，由自己的掛載點推算
+    cmd.envs(crate::platform::dialog_env());
     cmd
 }
 

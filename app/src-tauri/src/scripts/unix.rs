@@ -7,7 +7,7 @@
 //! - 用絕對路徑的 Python（見 python.rs）直接帶參數陣列執行，不經過 shell。
 
 use super::{ERROR_PREFIX, PythonStatus, RunOutput, python};
-use crate::platform::{data_dir, euid};
+use crate::platform::{data_dir, euid, outside_appimage};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -172,6 +172,7 @@ fn check_no_extra_files(root: &Path) -> Result<(), String> {
 
 /// 從環境變數拿掉會改變 Python 或動態連結器載入內容的項目；其他保留（腳本要用 XDG_CACHE_HOME 等找快取位置）
 pub(super) fn clean_env(cmd: &mut Command) -> &mut Command {
+    outside_appimage(cmd);
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
         if ["PYTHON", "LD_", "DYLD_"].iter().any(|p| name.starts_with(p)) {

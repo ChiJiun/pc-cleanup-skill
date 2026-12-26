@@ -14,6 +14,7 @@ let claudeStatus = {
   configPath: "C:\\mock\\Claude\\claude_desktop_config.json",
   connected: false,
   pointsToThisExe: false,
+  legacyName: false,
   invalidJson: false,
 };
 

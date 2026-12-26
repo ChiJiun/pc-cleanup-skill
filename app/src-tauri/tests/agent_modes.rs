@@ -136,7 +136,7 @@ fn mcp_handshake_tools_list_and_errors() {
     let res = &r["result"];
     assert_eq!(res["protocolVersion"], "2025-06-18");
     assert!(res["capabilities"]["tools"].is_object());
-    assert_eq!(res["serverInfo"]["name"], "windows-pc-cleanup");
+    assert_eq!(res["serverInfo"]["name"], "pc-cleanup");
     m.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
 
     let r = m.request(3, "tools/list", json!({}));
@@ -228,6 +228,22 @@ fn both_cli_entry_points_agree_and_misplaced_cli_flag_is_an_error() {
     assert_eq!(out.status.code(), Some(2));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], false);
+}
+
+/// 兩個執行檔都印得出版本；mcp-config 印出的項目一律指向能當 MCP server 的主程式
+#[test]
+fn version_and_mcp_config_are_printed_without_running_anything() {
+    for exe in [EXE, CLI_EXE] {
+        let out = program(exe).arg("--version").stdin(Stdio::null()).output().unwrap();
+        assert_eq!((out.status.code(), String::from_utf8(out.stdout).unwrap().trim()), (Some(0), concat!("pc-cleanup ", env!("CARGO_PKG_VERSION"))));
+    }
+    for (v, code) in [cli(&["mcp-config"]), gui_cli(&["mcp-config"])] {
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        let entry = &v["config"]["mcpServers"]["pc-cleanup"];
+        assert_eq!(entry["args"], json!(["--mcp"]), "{v}");
+        let same = |a: &std::path::Path, b: &std::path::Path| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap();
+        assert!(same(std::path::Path::new(entry["command"].as_str().unwrap()), std::path::Path::new(EXE)), "{v}");
+    }
 }
 
 /// pc-cleanup-cli.exe 必須是主控台程式（PE subsystem = 3），shell 才會等它結束並取得結束代碼

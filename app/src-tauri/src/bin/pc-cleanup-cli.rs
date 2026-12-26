@@ -7,6 +7,9 @@ fn main() {
     if let Some(code) = pc_cleanup_lib::confirm_dialog_helper(&args) {
         std::process::exit(code);
     }
+    if let Some(code) = pc_cleanup_lib::print_version(&args) {
+        std::process::exit(code);
+    }
     let args = if args.first().is_some_and(|a| a == "--cli") { &args[1..] } else { &args[..] };
-    std::process::exit(pc_cleanup_lib::run_cli(args));
+    std::process::exit(pc_cleanup_lib::run_cli(args, true));
 }

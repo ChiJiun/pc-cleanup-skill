@@ -1,7 +1,7 @@
 [package]
 name = "pc-cleanup"
-version = "0.2.0"
-description = "Windows PC Cleanup: scan, tiered cleanup, file organization and health check, with confirmation before every change"
+version = "0.3.0"
+description = "PC Cleanup: scan, tiered cleanup and health check for Windows, Linux and macOS, with confirmation before every change"
 authors = ["ChiJiun"]
 license = "MIT"
 repository = "https://github.com/ChiJiun/pc-cleanup-skill"
@@ -48,6 +48,8 @@ libc = "0.2"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 # 確認視窗。版本要和 Tauri 用的 GTK 3 綁定相同
 gtk = "0.18"
+# 從 AppImage 開啟瀏覽器時要先清掉環境變數；tauri-plugin-opener 用的就是這個套件，但它不讓呼叫端改環境變數
+open = "5"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

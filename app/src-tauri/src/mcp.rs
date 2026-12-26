@@ -220,7 +220,7 @@ impl Server {
                     json!({
                         "protocolVersion": negotiate(params.get("protocolVersion").and_then(|v| v.as_str())),
                         "capabilities": { "tools": { "listChanged": false } },
-                        "serverInfo": { "name": "windows-pc-cleanup", "title": APP_NAME, "version": env!("CARGO_PKG_VERSION") },
+                        "serverInfo": { "name": crate::connect::SERVER_NAME, "title": APP_NAME, "version": env!("CARGO_PKG_VERSION") },
                         "instructions": tools::mcp_instructions(&lang),
                     }),
                 ))

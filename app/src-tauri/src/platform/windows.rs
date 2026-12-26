@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 pub const PLATFORM: &str = "windows";
-pub const APP_NAME: &str = "Windows PC Cleanup";
+pub const APP_NAME: &str = "PC Cleanup";
+/// 0.2.0 以前的產品名稱是 Windows PC Cleanup。這個服務名稱、下面的設定資料夾與 scripts/windows.rs 的資料夾沿用當時的名稱，
+/// 改掉的話使用者的 API key 與設定就會不見
 pub const KEYRING_SERVICE: &str = "windows-pc-cleanup";
 /// 金鑰儲存區在 Windows 一定存在，不用先檢查
 pub const CHECK_KEY_STORE_FIRST: bool = false;
@@ -161,7 +163,34 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::File::create(path)?.write_all(bytes)
 }
 
-/// 目前執行檔的位置能不能寫進其他程式的設定檔（Linux／macOS 有些打包方式的位置是暫時的）
-pub fn check_exe_location(_exe: &Path, _zh: bool) -> Result<(), String> {
-    Ok(())
+/// 要寫進其他程式設定檔的執行檔位置（Linux／macOS 有些打包方式的執行位置是暫時的，見 unix.rs）
+pub fn lasting_exe(exe: &Path, _zh: bool) -> Result<PathBuf, String> {
+    Ok(exe.to_path_buf())
+}
+
+/// 命令列模式的目前資料夾；只有 Linux 的 AppImage 需要換回來
+pub fn restore_current_dir() {}
+
+/// 用系統預設的程式開啟網址或檔案
+pub fn open_external(target: &str) -> Result<(), String> {
+    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 改名後設定、API key 與 WebView 資料都要沿用：這些名稱不能跟著產品名稱改
+    #[test]
+    fn renaming_the_app_keeps_settings_keys_and_webview_data() {
+        assert_eq!(APP_NAME, "PC Cleanup");
+        assert_eq!(KEYRING_SERVICE, "windows-pc-cleanup");
+        assert!(config_dir().unwrap().ends_with("WindowsPcCleanup"));
+        assert!(crate::scripts::app_data_dir().ends_with("WindowsPcCleanup"));
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
+        assert_eq!(conf["productName"], APP_NAME);
+        // WebView2 的資料在 %LOCALAPPDATA%\<identifier>，和產品名稱無關
+        assert_eq!(conf["identifier"], "io.github.chijiun.pccleanup");
+        assert_eq!(conf["mainBinaryName"], "pc-cleanup");
+    }
 }
