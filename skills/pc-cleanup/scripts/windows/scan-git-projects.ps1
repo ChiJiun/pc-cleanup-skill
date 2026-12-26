@@ -120,7 +120,8 @@ foreach ($h in $hitList) {
         $lw = [datetime]::FromFileTime($walk.NewestFileTime)
         $lastWrite = $lw.ToString('yyyy-MM-ddTHH:mm:ssK'); $recent = ($lw -gt $recentCut)
     }
-    $notEntered = @(Get-PccNotEntered | Where-Object { Test-PccUnder $_.Path $p }).Count
+    # 在巢狀專案裡的只算在那個專案（外層的大小本來就不含它）
+    $notEntered = @(Get-PccNotEntered | Where-Object { $ne = $_.Path; (Test-PccUnder $ne $p) -and -not ($nested | Where-Object { Test-PccUnder $ne $_ }) }).Count
     $projects.Add([pscustomobject]@{
         Name = (Split-Path $p -Leaf); Path = $p; GitKind = $h.GitKind; GitKindText = $kindText[$h.GitKind]
         Bytes = ([int64]$walk.Bytes + $gitBytes + $artBytes); WorkBytes = [int64]$walk.Bytes; GitBytes = $gitBytes
@@ -134,7 +135,7 @@ foreach ($h in $hitList) {
 }
 
 # 找專案與量大小時沒有進入的 Windows 容器資料（包含 MaxDepth 以下、量大小時才遇到的）
-$scopeSkipped = @($scopeSkipped) + @(Get-PccNotEntered | ForEach-Object { [pscustomobject]@{ Path = $_.Path; Reason = $_.Code } })
+$scopeSkipped = @($scopeSkipped) + @(Get-PccNotEntered | Where-Object { -not (Test-PccSkipListed $scopeSkipped $_.Path) } | ForEach-Object { [pscustomobject]@{ Path = $_.Path; Reason = $_.Code } })
 
 $sumOf = { param($list, $prop) $s = [int64]0; foreach ($x in $list) { $s += [int64]$x.$prop }; $s }
 $noGitNote = Msg '本工具不對 repo 執行 git，也不讀 .git 裡的檔案內容，所以不知道有沒有未提交的修改、有沒有推送。是否已推送、能不能刪，請自己在專案裡用 git 確認（例如 git status、git stash list、git log --branches --not --remotes）。來路不明的專案先不要在裡面執行 git：專案的設定可以讓 git 執行它指定的程式（例如 core.fsmonitor）。' 'This tool does not run git in any repository or read any file inside .git, so it does not know about uncommitted changes or unpushed commits. Check whether a repository is pushed and safe to delete yourself with git in that repository (for example git status, git stash list, git log --branches --not --remotes). Do not run git inside a repository of unknown origin: its settings can make git run a program it names (for example core.fsmonitor).'

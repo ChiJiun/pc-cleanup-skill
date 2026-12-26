@@ -922,6 +922,11 @@ try {
         # UNC 維持「不在本機」（只看字串，不連線）；清理腳本用的 Test-PccNoWalkArg 仍要擋下經由本機系統管理共用的寫法
         $nwUnc = '\\localhost\' + $nwC.Substring(0, 1) + '$' + $nwC.Substring(2)
         Assert ((Get-PccSkipCode (Get-PccUnsafePathReason $nwUnc)) -eq 'not-local' -and (Test-PccNoWalkArg $nwUnc)) 'UNC 的原因是不在本機，清理腳本一樣拒絕'
+        # 確認不了實際位置（讀不到）時一樣不接受，但說明不能寫成「不在本機」
+        $nwTilde = Join-Path $nw 'a~b'; New-Item -ItemType Directory -Path $nwTilde | Out-Null
+        ${function:Get-PccFinalPath} = { param([string]$Path, [switch]$VolumeGuid) $null }
+        try { $why = "$(Get-PccUnsafePathReason $nwTilde)" } finally { ${function:Get-PccFinalPath} = $origFinal }
+        Assert ($why -match 'could not read' -and (Get-PccSkipText $why) -match '無法確認實際位置' -and (Get-PccSkipText "link C:\a -> C:\b: $why") -match '無法確認實際位置' -and (Get-PccSkipText (Get-PccUnsafePathReason $nwUnc)) -match '不在本機固定磁碟上') "確認不了實際位置時，說明寫的是真正的原因（$why）"
         # 名稱以「.」結尾的資料夾只能用短檔名走進去（完整名稱正規化後會少掉「.」，變成不存在的路徑）：裡面的連結指到網路位置時也要拒絕。
         # 連結實際上只指向測試資料夾，網路位置用替身代入
         if ($nwForms['8.3 短檔名']) {
@@ -983,6 +988,16 @@ try {
         foreach ($d in (Join-Path $nw 'repo\.git'), (Join-Path $nwDeepC 'L')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }; [IO.File]::WriteAllText((Join-Path $nwDeepC 'L\a.bin'), 'aaaa')
         $s2 = Join-Path $work 'nw-deep'; $o = Run 'scan-git-projects.ps1' @('-SessionDir', $s2, '-Roots', (Join-Path $nw 'repo'), '-MaxDepth', '3'); $j = Read-PccJson (Join-Path $s2 'git-projects.json'); $sk = @($j.scope.skippedRoots)
         Assert (@($j.projects).Count -eq 1 -and $j.projects[0].Bytes -eq 0 -and $j.projects[0].Unreadable -eq 1 -and $sk.Count -eq 1 -and $sk[0].Path -eq $nwDeepC -and $o -match $nwMark) 'scan-git-projects 量專案大小時才遇到的也列出，並計入 Unreadable'
+        # 容器資料在巢狀專案裡時，只有內層專案算讀不完整
+        $nwInC = Join-Path $nw 'outer\sub\Microsoft\Windows\Containers'; $nwMore += $nwInC
+        foreach ($d in (Join-Path $nw 'outer\.git'), (Join-Path $nw 'outer\sub\.git'), (Join-Path $nwInC 'L')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+        $s2 = Join-Path $work 'nw-nested'; Run 'scan-git-projects.ps1' @('-SessionDir', $s2, '-Roots', (Join-Path $nw 'outer')) | Out-Null; $j = Read-PccJson (Join-Path $s2 'git-projects.json')
+        $nwU = @($j.projects | Sort-Object { $_.Path.Length } | ForEach-Object { $_.Unreadable }) -join ','; Assert ($nwU -eq '0,1') "巢狀專案裡的容器資料只算在內層專案的 Unreadable（外層,內層：$nwU）"
+        # -Roots 同時給上層與它本身：同一個位置只列一次
+        $s2 = Join-Path $work 'nw-dup'; $nwTwo = "-SessionDir '$s2' -Roots '$nwPd','$($nwC.ToUpperInvariant())\'"
+        RunWrapped 'scan-large-items.ps1' "$nwTwo -MinSizeMB 1" | Out-Null; RunWrapped 'scan-git-projects.ps1' $nwTwo | Out-Null; RunWrapped 'scan-dev-artifacts.ps1' "$nwTwo -ClaudeTempDir '$nwNone' -CodexDirs '$nwNone' -SkipAppCaches" | Out-Null
+        $nwCnt = @(@((Read-PccJson (Join-Path $s2 'large-items.json')).skippedRoots).Count, @((Read-PccJson (Join-Path $s2 'git-projects.json')).scope.skippedRoots).Count, @((Read-PccJson (Join-Path $s2 'dev-artifacts.json')).skippedPaths).Count) -join ','
+        Assert ($nwCnt -eq '1,1,1') "-Roots 同時給上層與容器資料時只列一次（large-items,git-projects,dev-artifacts：$nwCnt）"
         # scan-app-data、scan-cleanup-targets：使用者資料夾換成假的，裡面各放一個
         $nwFp = Join-Path $nw 'fp'; $nwAd = Join-Path $nwFp 'AppData\Local\App\Microsoft\Windows\Containers'; $nwNu = Join-Path $nwFp '.nuget\packages\Microsoft\Windows\Containers'; $nwMore += $nwAd, $nwNu
         foreach ($d in $nwAd, $nwNu, (Join-Path $nwFp 'Temp'), (Join-Path $nwFp 'AppData\Roaming')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
@@ -1005,6 +1020,12 @@ try {
         $m = [PccDevWalker]::Measure([string[]]@($nwPd, $nwLayer), [datetime]::Now, 1); $ws = [PccDevWalker]::Workspaces([string[]]@($nwPd, $nwLayer), [string[]]@('', ''), [datetime]::Now, 1MB, 1)
         Assert ($m[0].Bytes -eq 1000 -and $m[0].Errors -eq 1 -and $m[1].Files -eq 0 -and $m[1].Errors -eq 1) "Measure 不進入（$($m[0].Bytes)、$($m[1].Files)）"
         Assert ($ws[0].Bytes -eq 1000 -and $ws[0].Errors -eq 1 -and $ws[0].GitRepos.Count -eq 0 -and $ws[1].Files -eq 0 -and $ws[1].Errors -eq 1) "Workspaces 不進入（$($ws[0].Bytes)、$($ws[1].Files)）"
+        # 量測產物、工作區時才遇到的也列進 skippedPaths 與文字輸出
+        $nwNm = Join-Path $nw 'dv\p\node_modules\Microsoft\Windows\Containers'; $nwCx = Join-Path $nw 'cx\2026-01-01\t1\Microsoft\Windows\Containers'; $nwMore += $nwNm, $nwCx
+        foreach ($d in $nwNm, $nwCx) { New-Item -ItemType Directory -Path $d -Force | Out-Null; [IO.File]::WriteAllText((Join-Path $d 'x.bin'), 'x') }; [IO.File]::WriteAllText((Join-Path $nw 'dv\p\package.json'), '{}')
+        $s2 = Join-Path $work 'nw-dv'; $o = Run 'scan-dev-artifacts.ps1' @('-SessionDir', $s2, '-Roots', (Join-Path $nw 'dv'), '-MinItemMB', '0', '-ClaudeTempDir', $nwNone, '-CodexDirs', (Join-Path $nw 'cx'), '-SkipAppCaches')
+        $sk = @((Read-PccJson (Join-Path $s2 'dev-artifacts.json')).skippedPaths)
+        foreach ($p in $nwNm, $nwCx) { Assert (@($sk | Where-Object { $_.Path -eq $p -and $_.Code -eq 'container-layers' }).Count -eq 1 -and $o.Contains("略過 $p：刻意不掃")) "scan-dev-artifacts 量測時遇到的也列在 skippedPaths：$($p.Substring($nw.Length))" }
         # -Roots 直接指到裡面：說明為何沒掃，不改掃別的地方
         foreach ($p in ($nwC + '\'), "\\?\$nwLayer", (Join-Path $nw 'j-layer')) {
             $s2 = Join-Path $work ('nw-root-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); $o = Run 'scan-large-items.ps1' @('-SessionDir', $s2, '-Roots', $p, '-MinSizeMB', '1', '-ExcludePattern', 'pcc-no-match')
@@ -1043,6 +1064,12 @@ try {
         $o = Run 'clear-folder.ps1' @('-SessionDir', $s2, '-Path', $nwCf, '-Apply'); $a = @(Read-PccActions $s2)[-1]
         Assert ($o -notmatch '被占用' -and $a.note -notmatch '被占用' -and $a.note -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwCfC 'keep.bin')) -and -not (Test-Path -LiteralPath (Join-Path $nwCf 'a.tmp'))) 'clear-folder 執行後留下它，原因不寫成被占用'
         (Get-Item -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx')).LastWriteTime = (Get-Date).AddDays(-30); (Get-Item -LiteralPath (Join-Path $nwWin 'WER\r.bin')).LastWriteTime = (Get-Date).AddDays(-30)
+        # \\?\、\\.\、FileSystem:: 開頭，再經由連結或短檔名指到它：試跑與 -Apply 都拒絕，裡面的檔案還在
+        $nwPre = @("\\?\$nw\j-c", "\\.\$nw\j-c", "FileSystem::$nw\j-c"); if ($nwForms['8.3 短檔名']) { $nwPre += "\\?\$nwShort" }
+        foreach ($p in $nwPre) { foreach ($n in 'clear-folder.ps1', 'clean-old-files.ps1') { foreach ($ap in $false, $true) {
+            $o = (Run $n (@('-SessionDir', $nwSession, '-Path', $p) + $(if ($ap) { '-Apply' }))) -replace '\s'
+            Assert ($o -match '拒絕清理這個位置' -and $o -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx'))) "$n$(if ($ap) { ' -Apply' }) 拒絕 $($p.Substring(0, 4))...\$(Split-Path $p -Leaf)"
+        } } }
         $o = Run 'clean-old-files.ps1' @('-SessionDir', $nwSession, '-Path', $nwPd)
         Assert ($o -match '符合條件：1 個檔案' -and $o -match $nwMark) 'clean-old-files 從上層清理時不進入，並說明'
         $o = (Run 'organize-plan.ps1' @('-SessionDir', $nwSession, '-Root', $nwC, '-AllowUnsafeRoot')) -replace '\s'; Assert ($o -match '不能整理這個位置' -and $o -match $nwMark) 'organize-plan 拒絕，-AllowUnsafeRoot 也不放寬'
