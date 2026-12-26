@@ -11,14 +11,12 @@ param(
 . "$PSScriptRoot\common.ps1"
 $SessionDir = Get-PccSessionDir $SessionDir
 Initialize-PccRelocate
+$ErrorActionPreference = 'Stop'   # C# 的例外預設不會中止腳本，不能列出不完整的結果還當成正常
+$running = Test-PccRelocateRunning
 $profileDir = Get-PccResolved $env:USERPROFILE
 
 # ---- 先前的搬移紀錄（同一個工作階段根目錄底下的所有工作階段） ----
-$records = @(foreach ($f in @(Get-ChildItem -Path (Join-Path ([WildcardPattern]::Escape((Split-Path $SessionDir -Parent))) '*\relocate-*.json') -File -ErrorAction SilentlyContinue)) {
-    if ($f.Name -notmatch '^relocate-\d{8}-\d{6}-[0-9a-f]{8}\.json$') { continue }
-    $r = try { Read-PccJson $f.FullName } catch { $null }
-    if ($r -and $r.tool -eq 'pcc-relocate') { [pscustomobject]@{ Record = $f.FullName; State = "$($r.state)"; Source = "$($r.source)"; Dest = "$($r.dest)"; UpdatedAt = "$($r.updatedAt)" } }
-})
+$records = @(Get-PccRelocateRecords $SessionDir)
 $unfinished = @($records | Where-Object { $_.State -notin 'done', 'failed', 'undone' })
 
 # ---- 候選資料夾 ----
@@ -115,6 +113,7 @@ foreach ($d in $destinations) {
     if ($d.Usable) { Msg "  $($d.Drive) $($d.FileSystem)，可用 $(Format-PccSize $d.FreeBytes)（搬完至少要留 $(Format-PccSize $d.ReserveBytes)）" "  $($d.Drive) $($d.FileSystem), $(Format-PccSize $d.FreeBytes) free (at least $(Format-PccSize $d.ReserveBytes) must remain)" }
     else { Msg "  $($d.Drive) 不能用：$($d.Reason)" "  $($d.Drive) not usable: $($d.Reason)" }
 }
+if ($running) { Msg '注意：現在有搬移或還原正在執行，下面沒有完成的搬移可能就是它；請等它結束。' 'Note: a move or undo is running now; an unfinished move listed below may be that one. Wait for it to finish.' }
 if ($unfinished.Count) {
     Msg '注意：有沒有完成的搬移。先處理它們：relocate-undo.ps1 可以復原；狀態是 removing 的也可以用 relocate-apply.ps1 -Record 接續：' 'Note: some moves did not finish. Handle them first: relocate-undo.ps1 puts things back; ones in state removing can also be finished with relocate-apply.ps1 -Record:'
     foreach ($u in $unfinished) { "  [$($u.State)] $($u.Source) -> $($u.Dest)`n      $($u.Record)" }

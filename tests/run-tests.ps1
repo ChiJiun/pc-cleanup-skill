@@ -1869,7 +1869,7 @@ try {
         $old = (Get-PccRelocateNames (Read-PccRelocateRecord $rec)).Old
         [IO.File]::Delete((Join-Path $old 'zero.bin')); [IO.File]::WriteAllText((Join-Path $old 'stranger.txt'), 'x')
         $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply"
-        Assert ($r.Code -eq 1 -and (Snap $t) -eq $before -and @(Get-ChildItem -LiteralPath $old -Recurse -Force).Count -eq 1 -and (Read-PccJson $rec).state -eq 'removing') "搬移接續：清掉核對過的項目，清單以外的檔案留著並回報（$($r.Code)）"
+        Assert ($r.Code -eq 1 -and (Snap $t) -eq $before -and $r.Output -match 'stranger\.txt' -and [IO.File]::Exists((Join-Path $old 'a.txt')) -and (Read-PccJson $rec).state -eq 'removing') "搬移接續：原本那份有新位置沒有的檔案時整份保留並回報（$($r.Code)）"
         [IO.File]::Delete((Join-Path $old 'stranger.txt'))
         $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply"
         Assert ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $old) -and (Read-PccJson $rec).state -eq 'done') "搬移接續：再執行一次就完成（$($r.Code)）"
@@ -1884,7 +1884,160 @@ try {
         $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'linked'; $rec = LastRecord
         [IO.File]::WriteAllText((Join-Path $t 'a.txt'), 'newer data'); $before2 = Snap $t
         $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
-        Assert ($r.Code -eq 0 -and [PccRelocate]::Kind($t) -eq 'dir' -and (Snap $t) -eq $before2) "搬移中斷後有新資料：還原時保留新的內容（$($r.Code)）$(if ($r.Code) { $r.Output })"
+        $old = (Get-PccRelocateNames (Read-PccJson $rec)).Old
+        Assert ($r.Code -eq 1 -and [PccRelocate]::Kind($t) -eq 'dir' -and (Snap $t) -eq $before2 -and [IO.File]::ReadAllText((Join-Path $old 'a.txt')) -eq 'alpha' -and $r.Output -match '沒有完成') "搬移中斷後有新資料：還原後是新的內容，原本的舊版本留著並回報（$($r.Code)）"
+        foreach ($f in 'a.txt', 'sub\a-link.txt') { [IO.File]::Delete((Join-Path $old $f)) }
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert ($r.Code -eq 0 -and (Snap $t) -eq $before2 -and -not (Test-Path -LiteralPath $old) -and (Read-PccJson $rec).state -eq 'undone') "搬移中斷後有新資料：處理掉舊版本之後再執行一次就完成（$($r.Code)）$(if ($r.Code) { $r.Output })"
+
+        # ---- 不能遺失資料：走完整流程，檢查「執行前存在的每一種內容，執行後至少還有一份」 ----
+        # 內容用雜湊比對，不管檔案在哪個位置。成功（結束代碼 0）時不能有殘留，失敗時不能印成功
+        function Contents { $h = @{}; foreach ($r in $rlHome, $rlDst) { foreach ($f in [IO.Directory]::GetFiles($r, '*', 'AllDirectories')) { if ($f -notlike '*.pcc-relocate.json') { $h[(Get-PccFileSha256 $f)] = $f } } }; $h }
+        function Lost($Before) { $now = Contents; @($Before.Keys | Where-Object { -not $now.ContainsKey($_) } | ForEach-Object { Split-Path $Before[$_] -Leaf }) }
+        function Leftover([string]$Name) { @(Get-ChildItem -LiteralPath $rlHome, $rlDst -Force | Where-Object { $_.Name -like "$Name.pcc-*" }).Count }
+        function Small([string]$Name) {
+            # 每個檔案的內容都不同，少了哪一個都看得出來
+            $p = Join-Path $rlHome $Name; New-Item -ItemType Directory -Path "$p\sub" -Force | Out-Null
+            foreach ($f in 'a.txt', 'b.txt', 'sub\c.txt', 'sub\d.txt') { [IO.File]::WriteAllText("$p\$f", "$Name $f original") }
+            $p
+        }
+        function Damage([string]$Root) {
+            # 刪掉一個、清成 0 byte、改內容（大小與時間不變）、多一個
+            [IO.File]::Delete("$Root\a.txt"); [IO.File]::WriteAllText("$Root\b.txt", '')
+            $f = "$Root\sub\c.txt"; $mt = [IO.File]::GetLastWriteTimeUtc($f); [IO.File]::WriteAllText($f, [IO.File]::ReadAllText($f).Replace('original', 'ORIGINAL')); [IO.File]::SetLastWriteTimeUtc($f, $mt)
+            [IO.File]::WriteAllText("$Root\new.txt", "$Root new")
+        }
+        $success = '(?m)^(已搬到|已搬回|已復原)'
+
+        # B1：還沒完成的搬移，目的地後來被另一筆搬移用掉：不能經由連結自己核對自己
+        $t = Join-Path $rlHome 'foo'; New-Item -ItemType Directory -Path "$t\big" -Force | Out-Null; [IO.File]::WriteAllText("$t\small.txt", 'small'); [IO.File]::WriteAllText("$t\big\only.bin", 'the only copy')
+        $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'copying'; $rec = LastRecord
+        New-Item -ItemType Directory -Path "$rlDst\foo\big" -Force | Out-Null; [IO.File]::WriteAllText("$rlDst\foo\small.txt", 'sm')
+        foreach ($c in @(@("$t\big", $rlDst), @("$t\big", "$rlDst\foo"), @($t, "$rlDst\other"))) {
+            $r = RunReloc 'relocate-apply.ps1' "-Path '$($c[0])' -DestinationParent '$($c[1])' -Apply"
+            Assert ($r.Code -ne 0 -and $r.Output -match '沒有完成的搬移重疊' -and [PccRelocate]::Kind($c[0]) -eq 'dir') "搬移：和沒有完成的搬移重疊時拒絕（$(Split-Path $c[0] -Leaf) → $(Split-Path $c[1] -Leaf)）"
+        }
+        # 同樣的狀況用手動搬移做出來（不經過上面的檢查）
+        [IO.File]::Copy("$t\big\only.bin", "$rlDst\foo\big\only.bin"); [IO.File]::Delete("$t\big\only.bin"); [IO.Directory]::Delete("$t\big"); New-Item -ItemType Junction -Path "$t\big" -Target "$rlDst\foo\big" | Out-Null
+        $was = Contents; $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert (-not @(Lost $was | Where-Object { $_ -ne 'small.txt' }).Count -and [IO.File]::Exists("$rlDst\foo\big\only.bin") -and $r.Code -ne 0 -and $r.Output -notmatch $success) "搬移還原：新位置的檔案經由連結才看得到時，不刪除也不印成功（$($r.Code)）"
+        & cmd.exe /c rmdir "$t\big"; [IO.File]::Delete("$rlDst\foo\big\only.bin"); [IO.Directory]::Delete("$rlDst\foo\big"); $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert ($r.Code -eq 0 -and -not (Test-Path -LiteralPath "$rlDst\foo") -and [IO.File]::ReadAllText("$t\small.txt") -eq 'small') "搬移還原：處理好之後再執行一次就完成（$($r.Code)）$(if ($r.Code) { $r.Output })"
+        # 兩邊是同一個檔案（硬連結）也不算獨立的一份
+        New-Item -ItemType Directory -Path "$rlRoot\hl1", "$rlRoot\hl2" | Out-Null; [IO.File]::WriteAllText("$rlRoot\hl1\x.txt", 'x'); New-Item -ItemType HardLink -Path "$rlRoot\hl2\x.txt" -Target "$rlRoot\hl1\x.txt" | Out-Null
+        $left = @(Remove-PccRelocateCopy "$rlRoot\hl2" "$rlRoot\hl1" -Partial)
+        Assert ($left.Count -eq 1 -and $left[0].Kind -eq 'same-file' -and [IO.File]::Exists("$rlRoot\hl2\x.txt")) "搬移：兩邊是同一個檔案時不刪除（$($left[0].Kind)）"
+
+        # B2 與所有中斷點：中斷後其中一邊刪檔、清空、改內容、多檔案，再還原或接續
+        $n = 0
+        foreach ($stop in 'copying', 'renaming', 'renamed', 'linked', 'removing', 'removing-half', 'undo-copying', 'undo-swapping', 'undo-renamed', 'undo-unlinked', 'undo-swapped', 'undo-removing') {
+            foreach ($side in 'home', 'dst') {
+                foreach ($act in $(if ($stop -like 'removing*') { 'undo', 'resume' } else { 'undo' })) {
+                    $n++; $t = Small "mix$n"; $go = "-Path '$t' -DestinationParent '$rlDst' -Apply"
+                    if ($stop -like 'undo-*') { $r = RunReloc 'relocate-apply.ps1' $go; $rec = LastRecord; $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply" $stop }
+                    else { $r = RunReloc 'relocate-apply.ps1' $go ($stop -replace '-half$'); $rec = LastRecord }
+                    $x = Get-PccRelocateNames (Read-PccJson $rec)
+                    if ($stop -eq 'copying') { New-Item -ItemType Directory -Path "$rlDst\mix$n\sub" | Out-Null; foreach ($f in 'a.txt', 'b.txt', 'sub\c.txt') { [IO.File]::Copy("$t\$f", "$rlDst\mix$n\$f") } }
+                    if ($stop -eq 'removing-half') { [IO.File]::Delete("$($x.Old)\sub\d.txt") }
+                    # 找出那一邊目前放資料的資料夾（連結不算）
+                    $root = @(@(if ($side -eq 'home') { $x.Old, $t, $x.Restoring } else { "$rlDst\mix$n", $x.DestOld }) | Where-Object { [PccRelocate]::Kind($_) -eq 'dir' })
+                    if (-not $root.Count) { continue }
+                    Damage $root[0]
+                    $was = Contents
+                    $r = if ($act -eq 'undo') { RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply" } else { RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply" }
+                    # 清成 0 byte 的那份沒有資料，刪掉不算遺失
+                    $real = @($was.GetEnumerator() | Where-Object { $_.Key -ne 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855' } | ForEach-Object { $_.Key }); $now = Contents
+                    $gone = @($real | Where-Object { -not $now.ContainsKey($_) } | ForEach-Object { $was[$_] })
+                    $clean = (Leftover "mix$n") -eq 0
+                    $claim = $r.Output -match $success
+                    Assert ($gone.Count -eq 0 -and ($r.Code -eq 0) -eq $claim -and ($r.Code -ne 0 -or $clean)) "搬移中斷（$stop）後 $side 那邊受損，再$(if ($act -eq 'undo') { '還原' } else { '接續' })：每一種內容都還在，沒有誤報成功（$($r.Code)；不見：$($gone -join '、')）$(if ($gone.Count -or ($r.Code -eq 0) -ne $claim) { $r.Output })"
+                }
+            }
+        }
+        # 停在 removing，新位置少一個檔、一個變成 0 byte：試跑列出來，執行也不移除任何東西；補好之後可以完成
+        $t = Small 'half'; $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'removing'; $rec = LastRecord; $old = (Get-PccRelocateNames (Read-PccJson $rec)).Old
+        [IO.File]::Delete("$rlDst\half\a.txt"); [IO.File]::WriteAllText("$rlDst\half\b.txt", ''); $before = Snap $old
+        foreach ($a in '', '-Apply') {
+            $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' $a"
+            Assert ($r.Code -eq 1 -and $r.Output -match 'a\.txt：另一邊沒有' -and $r.Output -match 'b\.txt：和另一邊的內容不同' -and $r.Output -notmatch $success -and (Snap $old) -eq $before -and (Read-PccJson $rec).state -eq 'removing') "搬移接續$(if (-not $a) { '試跑' })：列出缺少與不符的檔案，原本那份完全不動（$($r.Code)）"
+        }
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rec'"
+        Assert ($r.Code -eq 0 -and $r.Output -match 'a\.txt：另一邊沒有' -and $r.Output -match 'b\.txt：和另一邊的內容不同' -and $r.Output -match '\[plan copy-back\]') '搬移還原試跑：列出缺少與不符的檔案'
+        foreach ($f in 'a.txt', 'b.txt') { [IO.File]::Copy("$old\$f", "$rlDst\half\$f", $true) }
+        $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply -ExpectPlan 'finish-move'"
+        Assert ($r.Code -eq 0 -and -not (Test-Path -LiteralPath $old) -and (Read-PccJson $rec).state -eq 'done') "搬移接續：補好之後完成（$($r.Code)）$(if ($r.Code) { $r.Output })"
+        # 清單檔被鎖住或截斷、還有原本那份的檔案正被使用（C# 會丟例外或回報）：不能印成功卻留著原本那份
+        $t = Small 'locked'; $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'removing'; $rec = LastRecord; $j = Read-PccJson $rec; $old = (Get-PccRelocateNames $j).Old; $csv = Join-Path $rlSess $j.manifest
+        $hold = [IO.File]::Open("$old\a.txt", 'Open', 'Read', 'None')
+        try { $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply" } finally { $hold.Dispose() }
+        Assert ($r.Code -eq 1 -and $r.Output -notmatch $success -and (Read-PccJson $rec).state -eq 'removing' -and @(Get-ChildItem -LiteralPath $old -Recurse -File).Count -eq 4) "搬移接續：原本那份有檔案在使用中時，不移除、不印成功，之後可以再接續（$($r.Code)）"
+        foreach ($how in 'locked', 'cut') {
+            $hold = if ($how -eq 'locked') { [IO.File]::Open($csv, 'Open', 'Read', 'None') } else { [IO.File]::WriteAllText($csv, [IO.File]::ReadAllText($csv).Substring(0, 150)); $null }
+            try { $r = RunReloc 'relocate-apply.ps1' "-Record '$rec' -Apply" } finally { if ($hold) { $hold.Dispose() } }
+            $left = Test-Path -LiteralPath $old
+            Assert (($r.Code -eq 0) -eq (-not $left) -and ($r.Output -match $success) -eq (-not $left) -and ((Read-PccJson $rec).state -eq 'done') -eq (-not $left) -and @(Get-ChildItem -LiteralPath "$rlDst\locked" -Recurse -File).Count -eq 4) "搬移接續：清單檔$(if ($how -eq 'locked') { '被鎖住' } else { '被截斷' })時，回報的結果和實際相符（$($r.Code)，原本那份$(if ($left) { '還在' } else { '已移除' })）"
+            if (-not $left) { $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"; $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'removing'; $rec = LastRecord; $j = Read-PccJson $rec; $old = (Get-PccRelocateNames $j).Old; $csv = Join-Path $rlSess $j.manifest }
+        }
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+
+        # B3：複製期間來源有變動（在原位置改名之後停下的瞬間改檔案，等同複製後才寫入）：改回原名，保留新的內容
+        $t = Small 'moving'; $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply" 'renamed'; $rec = LastRecord; $old = (Get-PccRelocateNames (Read-PccJson $rec)).Old
+        [IO.File]::WriteAllText("$old\a.txt", 'newer version'); [IO.File]::WriteAllText("$old\added.txt", 'added during the copy'); $before = Snap $old; $was = Contents
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert ([PccRelocate]::Kind($t) -eq 'dir' -and (Snap $t) -eq $before -and -not (Test-Path -LiteralPath $old) -and -not @(Lost $was).Count -and $r.Output -match [regex]::Escape("$rlDst\moving")) "搬移：連結建立之前原本那份有變動，改回原名並保留新的內容，舊版本的位置有印出來（$($r.Code)）"
+        Assert ($r.Code -ne 0 -and @(Get-ChildItem -LiteralPath "$rlDst\moving" -Recurse -File).Count -eq 1) '搬移：複製到的舊版本留在新位置並回報，其他複本已清掉'
+        [IO.File]::Delete("$rlDst\moving\a.txt"); $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert ($r.Code -eq 0 -and -not (Test-Path -LiteralPath "$rlDst\moving") -and (Snap $t) -eq $before) "搬移：處理掉舊版本之後可以結案（$($r.Code)）$(if ($r.Code) { $r.Output })"
+        # 同一件事發生在執行中的搬移（不是中斷後）：複製大檔案時改掉前面已經複製過的小檔案
+        $t = Small 'live'; $fs = [IO.File]::Create("$t\zz-big.bin"); $fs.SetLength(400MB); $fs.Dispose()
+        $job = Start-Job -ArgumentList "$rlDst\live\a.txt", "$t\a.txt" { param($seen, $f) for ($i = 0; $i -lt 1200; $i++) { if ([IO.File]::Exists($seen)) { Start-Sleep -Milliseconds 300; for ($k = 0; $k -lt 100; $k++) { try { [IO.File]::WriteAllText($f, 'newer version'); return 'written' } catch { Start-Sleep -Milliseconds 20 } } }; Start-Sleep -Milliseconds 50 } }
+        $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply"; [void](Wait-Job $job -Timeout 90); $wrote = @(Receive-Job $job)[-1]; Remove-Job $job -Force; $rec = LastRecord
+        Assert ($wrote -eq 'written' -and $r.Code -ne 0 -and $r.Output -match '有變動' -and [PccRelocate]::Kind($t) -eq 'dir' -and [IO.File]::ReadAllText("$t\a.txt") -eq 'newer version' -and [IO.File]::Exists("$t\zz-big.bin") -and (Leftover 'live') -le 1) "搬移：執行中來源有變動，停下並改回原位置，新的內容還在（$($r.Code)，$wrote）"
+        if ([IO.File]::Exists("$rlDst\live\a.txt")) { [IO.File]::Delete("$rlDst\live\a.txt"); $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply" }
+        [IO.File]::Delete("$t\zz-big.bin")
+
+        # B5：紀錄裡的新位置被改成別的資料夾：不能把它搬走或刪除
+        $t = Small 'forge'; $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply"; $rec = LastRecord; $good = Read-PccJson $rec
+        New-Item -ItemType Directory -Path "$rlHome\.ssh", "$rlHome\.gnupg", "$rlHome\Documents", "$rlDst\someone" -Force | Out-Null
+        foreach ($d in "$rlHome\.ssh", "$rlHome\.gnupg", "$rlHome\Documents", "$rlDst\someone") { [IO.File]::WriteAllText("$d\secret.txt", "secret $d") }
+        foreach ($link in 'link', 'none') {
+            if ($link -eq 'none') { & cmd.exe /c rmdir $t }
+            foreach ($d in "$rlHome\.ssh", "$rlHome\.gnupg", "$rlHome\Documents", "$rlDst\someone") {
+                foreach ($st in 'done', 'removing', 'copying', 'undo-swapping') {
+                    if ($st -ne 'done' -and $d -notlike '*someone' -and $d -notlike '*.ssh') { continue }
+                    $bad = $good | Select-Object *; $bad.dest = $d; $bad.state = $st; $fake = Join-Path $rlSess 'relocate-20260101-000000-00000000.json'; Save-PccJson $bad $fake
+                    $r = RunReloc 'relocate-undo.ps1' "-Record '$fake' -Apply"
+                    Assert ($r.Code -ne 0 -and [IO.File]::Exists("$d\secret.txt") -and [PccRelocate]::Kind($t) -eq $link) "搬移還原：紀錄的新位置被改成 $(Split-Path $d -Leaf) 時拒絕（$st，原位置 $link）"
+                    [IO.File]::Delete($fake)
+                }
+            }
+        }
+        # 連結不小心被刪掉：新位置旁邊的紀錄能證明是同一筆，仍可還原。原本的工作階段紀錄不見時，直接用那份
+        [IO.File]::Move($rec, "$rec.away")
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rlDst\forge.pcc-relocate.json' -Apply"
+        Assert ($r.Code -eq 0 -and [PccRelocate]::Kind($t) -eq 'dir' -and [IO.File]::ReadAllText("$t\a.txt") -eq 'forge a.txt original' -and -not (Test-Path -LiteralPath "$rlDst\forge") -and (Read-PccJson $rec).state -eq 'undone') "搬移還原：工作階段的紀錄不見時，可以用新位置旁邊那份（$($r.Code)）$(if ($r.Code) { $r.Output })"
+
+        # 互斥：搬移或還原執行中，另一個不能執行；當掉後不必處理
+        $t = Small 'mutex'; $go = "-Path '$t' -DestinationParent '$rlDst' -Apply"
+        Enter-PccRelocateLock
+        try {
+            $r1 = RunReloc 'relocate-apply.ps1' $go; $r2 = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"; $r3 = RunReloc 'relocate-scan.ps1' '-MinSizeMB 1'
+        } finally { Exit-PccRelocateLock }
+        Assert ($r1.Code -ne 0 -and $r2.Code -ne 0 -and $r1.Output -match '正在執行' -and $r2.Output -match '正在執行' -and $r3.Code -eq 0 -and $r3.Output -match '正在執行' -and -not (Test-Path -LiteralPath "$rlDst\mutex")) "搬移：另一個搬移或還原執行中時拒絕（$($r1.Code)、$($r2.Code)）"
+        $r1 = RunReloc 'relocate-apply.ps1' $go 'copying'; $rec = LastRecord; $r2 = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply"
+        Assert ($r1.Code -eq 9 -and $r2.Code -eq 0) '搬移：前一個程序當掉之後，不必清除鎖就能執行'
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply -ExpectPlan 'copy-back'"
+        $r1 = RunReloc 'relocate-apply.ps1' $go; $rec = LastRecord; $r2 = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply -ExpectPlan 'swap-back'"
+        Assert ($r1.Code -eq 0 -and $r2.Code -ne 0 -and $r2.Output -match '情況和確認時不同' -and (LinkOf $t) -eq "$rlDst\mutex") '搬移還原：和使用者確認的動作不同時不執行'
+        # 磁碟不見：說明可能沒有連接。測試用的中斷開關只對測試紀錄有效
+        $free = 'ZYXWVUTSRQPONMLKJIHGFE'.ToCharArray() | Where-Object { (New-Object IO.DriveInfo "$_").DriveType -eq 'NoRootDirectory' } | Select-Object -First 1
+        $bad = Read-PccJson $rec; $bad.dest = "${free}:\Moved\mutex"; $bad.testMode = $false; $fake = Join-Path $rlSess 'relocate-20260101-000000-00000000.json'; Save-PccJson $bad $fake
+        $r = RunReloc 'relocate-undo.ps1' "-Record '$fake' -Apply"
+        Assert ($r.Code -ne 0 -and $r.Output -match '可能沒有連接') '搬移還原：目的磁碟不見時，說明磁碟可能沒有連接'
+        [IO.File]::Delete($fake)
+        $env:PCC_TEST_RELOCATE_STOP = 'x'; Invoke-PccRelocateTestStop ([pscustomobject]@{ testMode = $false }) 'x'; $env:PCC_TEST_RELOCATE_STOP = $null
+        Assert $true '搬移：測試用的中斷開關對一般紀錄沒有作用'
+        Assert ((Get-PccRelocateMeasureNote 50GB 10GB) -match '其他程式' -and (Get-PccRelocateMeasureNote 0 10GB) -and -not (Get-PccRelocateMeasureNote 10GB 10.5GB) -and -not (Get-PccRelocateMeasureNote 0 1MB)) '搬移：實測的空間變化和資料大小差很多時加註'
 
         # 不能搬的內容：拒絕，而且什麼都不改
         function Refuse([string]$name, [scriptblock]$make, [string]$pattern, [string]$argv) {
@@ -1922,7 +2075,7 @@ try {
         $r = RunReloc 'relocate-undo.ps1' "-Record '$(LastRecord)' -Apply"
         $l2 = [PccRelocate]::List($t, $true)
         Assert ($r.Code -eq 0 -and [PccRelocate]::Compare($l, $l2, $t, 'copy').Count -eq 0) "搬移還原：超過 260 字的路徑也能搬回（$($r.Code)）"
-        [void][PccRelocate]::Remove($t, $l2, '')   # Remove-PccTree 在 5.1 刪不掉這麼長的路徑
+        [PccRelocate]::Copy($l2, $t, "$rlRoot\lpcopy"); [void](Remove-PccRelocateCopy $t "$rlRoot\lpcopy"); $left = @([PccRelocate]::Rename("$rlRoot\lpcopy\x\lp\$seg\$seg", "$rlRoot\lpend"))   # Remove-PccTree 在 5.1 刪不掉這麼長的路徑
 
         # 核對與移除的規則
         $t = NewTree 'verify'; $l = [PccRelocate]::List($t, $false); [PccRelocate]::Copy($l, $t, "$rlRoot\copy1")
@@ -1936,11 +2089,11 @@ try {
         $l3 = [PccRelocate]::List($t, $false); [IO.File]::WriteAllText((Join-Path $t 'a.txt'), 'changed!')
         $msg = try { [PccRelocate]::Copy($l3, $t, "$rlRoot\copy2"); '' } catch { Get-PccRelError $_ }
         Assert ($msg -match 'a\.txt.*有變動') "搬移：列出清單之後被改過的檔案，複製時停止（$msg）"
-        $left = @([PccRelocate]::Remove("$rlRoot\copy1", $l, $t))
+        $left = @(Remove-PccRelocateCopy "$rlRoot\copy1" $t -Partial | ForEach-Object { $_.Rel })
         Assert ($left -contains 'added.txt' -and $left -contains 'a.txt' -and -not (Test-Path -LiteralPath "$rlRoot\copy1\ro.txt")) "搬移：清掉複本時，原位置沒有相同檔案的項目會留著（$($left -join ', ')）"
         # 被改過的紀錄
         $r0 = Read-PccJson $rec1
-        foreach ($c in @(@('source', $env:SystemRoot), @('source', "$rlHome\.ssh"), @('id', '..\..\x'), @('manifest', '..\x.csv'), @('dest', '\\127.0.0.1\nosuchshare\x'))) {
+        foreach ($c in @(@('source', $env:SystemRoot), @('source', "$rlHome\.ssh"), @('id', '..\..\x'), @('manifest', '..\x.csv'), @('dest', '\\127.0.0.1\nosuchshare\x'), @('dest', "$rlHome\.ssh"), @('dest', "$rlHome\Documents"), @('dest', $env:SystemRoot), @('state', 'x'), @('bytes', 'x'))) {
             $x = $r0 | Select-Object *; $x.($c[0]) = $c[1]; $fake = Join-Path $rlSess 'relocate-20260101-000000-00000000.json'; Save-PccJson $x $fake
             $msg = try { [void](Read-PccRelocateRecord $fake); '' } catch { "$_" }
             Assert ($msg) "搬移還原：拒絕被改過的紀錄（$($c[0]) = $($c[1])）"

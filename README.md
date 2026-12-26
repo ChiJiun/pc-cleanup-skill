@@ -152,7 +152,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 - Each session's data is stored in `%USERPROFILE%\PCCleanup\<timestamp>\` (Windows) or `~/PCCleanup/<timestamp>/` (macOS, Linux).
 - `actions.jsonl`: one line per action, recording the time, command, target, measured space freed, result, and how to undo it.
 - `clean-old-files-*.log`, `organize-plan-*.csv`, `organize-log-*.csv`: per-file details. (File organization is Windows only.)
-- `relocate-*.json`, `relocate-*-files.csv` (Windows): where a folder was moved, how far the move got, and the size and SHA256 of every file. `relocate-undo.ps1` needs them, so keep the session folder while a folder is moved.
+- `relocate-*.json`, `relocate-*-files.csv` (Windows): where a folder was moved, how far the move got, and the size and SHA256 of every file. `relocate-undo.ps1` uses the JSON file; a copy is kept next to the new location in case the session folder is deleted.
 - File organization also leaves a log folder inside the organized folder (including `organize-undo.ps1`; the folder name comes from `logFolder` in the rules file, `_整理紀錄` in the Chinese rules, `_organize-logs` in the English rules), so changes can be undone even if the session folder is deleted.
 - In the organize log CSV, items sent to the Recycle Bin are marked `(RecycleBin)` in the `Final` column, regardless of language. `organize-undo.ps1` still reads the legacy `(資源回收筒)` marker in older logs.
 - `report.html` lists the SHA256 of every log file, so you can verify the logs have not been altered.

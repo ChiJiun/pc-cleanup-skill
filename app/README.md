@@ -74,7 +74,7 @@ Tools that a system does not have are not listed in the app, MCP or the command 
 - Every action that changes the computer (`apply: true`) shows a **native confirmation dialog** from the backend. The UI, the built-in AI, and MCP clients can only *request* an action; only a click on OK runs it. Cancel is the default button. On Linux and macOS, OK can be clicked only after about one second, and nothing is run when the dialog is closed, gets no answer for 5 minutes or cannot be shown.
 - `clear_folder` / `clean_old_files` only accept folders listed by the latest `scan_cleanup_targets` with a matching `Action`. `clean_old_files` always excludes `Temp\claude`.
 - (Windows) `organize_apply` only accepts plan files inside the current session; `organize_plan` never passes `-AllowUnsafeRoot`.
-- (Windows) `relocate_apply` only accepts folders that the latest `relocate_scan` marked `candidate`; `relocate_undo` only accepts move records inside the sessions folder. Every file is verified before the copy on C: is permanently removed. External drives are always refused.
+- (Windows) `relocate_apply` only accepts folders that the latest `relocate_scan` marked `candidate`; `relocate_undo` only accepts move records inside the sessions folder. Every file is verified before the copy on C: is permanently removed. Calls with a record do a dry run first, the dialog describes what that run found, and the script stops if the situation has changed by the time you confirm. External drives are always refused.
 - With **Redact** on (the default), paths under your user folder and the computer name are masked before anything is sent to a cloud model. Local models (localhost) receive the raw text.
 - Redaction applies only to the built-in AI chat. In MCP and CLI mode, tool results are returned unredacted to the MCP client or calling program.
 - Scripts are embedded in the program and re-extracted before every run, so an edited copy on disk is overwritten: to `%LOCALAPPDATA%\WindowsPcCleanup\runtime-<version>` on Windows, `~/.local/share/pc-cleanup` on Linux and `~/Library/Application Support/pc-cleanup` on macOS. On Linux and macOS, unexpected extra files in that folder stop the run.
@@ -190,7 +190,7 @@ ad-hoc 簽章每一版都不同，更新後 macOS 可能會再次詢問是否允
 - **確認視窗**：任何會改動電腦的動作（`apply: true`），都由後端跳出**原生確認視窗**。介面、內建 AI、MCP 用戶端都只能「提出」要求，使用者按「確定」才會執行；預設按鈕是「取消」。Linux 與 macOS 的「確定」約 1 秒後才能按；視窗被關閉、5 分鐘沒有回應或開不起來，都不會執行。
 - **清理範圍**：`clear_folder`／`clean_old_files` 只接受最近一次 `scan_cleanup_targets` 列出、而且 `Action` 相符的資料夾。`clean_old_files` 一定排除 `Temp\claude`。
 - **整理檔案**（Windows）：`organize_apply` 只接受目前工作階段內的計畫檔；`organize_plan` 不會加 `-AllowUnsafeRoot`。
-- **搬到其他磁碟**（Windows）：`relocate_apply` 只接受最近一次 `relocate_scan` 標示為 `candidate` 的資料夾；`relocate_undo` 只接受工作階段資料夾內的搬移紀錄。逐檔核對內容相同後，才永久移除 C 槽那份；外接磁碟一律拒絕。
+- **搬到其他磁碟**（Windows）：`relocate_apply` 只接受最近一次 `relocate_scan` 標示為 `candidate` 的資料夾；`relocate_undo` 只接受工作階段資料夾內的搬移紀錄。逐檔核對內容相同後，才永久移除 C 槽那份；帶搬移紀錄的呼叫會先試跑，確認視窗依試跑的結果說明，確認之後情況變了腳本就不執行；外接磁碟一律拒絕。
 - **遮蔽**：開啟「遮蔽」時（預設開啟），送到雲端模型前會把使用者資料夾底下的路徑和電腦名稱遮蔽掉。地端模型（localhost）收到的是原文。
 - **MCP／CLI 不遮蔽**：遮蔽只在內建 AI 聊天中生效。MCP 與 CLI 模式下，工具結果會原樣交給 MCP 用戶端或呼叫的程式。
 - **腳本來源**：腳本內嵌在程式裡，每次執行前都會重新解壓，磁碟上的副本被改過也會被覆寫。位置：Windows 是 `%LOCALAPPDATA%\WindowsPcCleanup\runtime-<版本>`，Linux 是 `~/.local/share/pc-cleanup`，macOS 是 `~/Library/Application Support/pc-cleanup`。Linux 與 macOS 上，資料夾裡有多出來的檔案時會拒絕執行。

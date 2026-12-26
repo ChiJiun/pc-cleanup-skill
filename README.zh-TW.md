@@ -155,7 +155,7 @@ python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
 - 每個工作階段的資料都在 `%USERPROFILE%\PCCleanup\<時間>\`（Windows）或 `~/PCCleanup/<時間>/`（macOS、Linux）。
 - `actions.jsonl`：每個動作一行，記錄時間、指令、對象、實測釋放量、結果、還原方式。
 - `clean-old-files-*.log`、`organize-plan-*.csv`、`organize-log-*.csv`：逐檔明細。（檔案整理只有 Windows 有。）
-- `relocate-*.json`、`relocate-*-files.csv`（Windows）：資料夾搬到哪裡、進行到哪一步，以及每個檔案的大小與 SHA256。`relocate-undo.ps1` 需要它們，所以還沒搬回之前請保留工作階段資料夾。
+- `relocate-*.json`、`relocate-*-files.csv`（Windows）：資料夾搬到哪裡、進行到哪一步，以及每個檔案的大小與 SHA256。`relocate-undo.ps1` 使用其中的 JSON；新位置旁邊也留有一份，工作階段資料夾被刪掉時可以用。
 - 檔案整理另外在整理目標底下留一份紀錄資料夾（含 `organize-undo.ps1`；資料夾名稱由規則檔的 `logFolder` 決定，中文規則為 `_整理紀錄`，英文規則為 `_organize-logs`），工作階段資料夾被刪也能還原。
 - 整理紀錄 CSV 中送進資源回收筒的項目，`Final` 欄標記為語言無關的 `(RecycleBin)`；`organize-undo.ps1` 仍可讀取舊版紀錄的 `(資源回收筒)` 標記。
 - `report.html` 列出所有紀錄檔的 SHA256，可以用來確認紀錄沒有被改過。

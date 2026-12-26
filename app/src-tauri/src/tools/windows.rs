@@ -596,6 +596,44 @@ fn relocate_record(requested: &str, zh: bool) -> Result<(PathBuf, Value), String
     Ok((p, rec))
 }
 
+/// 搬移腳本試跑時印出的 [plan <代號>]：這次實際會做的動作。沒有印代表沒有可以執行的動作
+fn relocate_plan(output: &str) -> Option<String> {
+    Regex::new(r"(?m)\[plan ([a-z-]+)\]\s*$").expect("valid regex").captures_iter(output).last().map(|c| c[1].to_string())
+}
+
+/// 確認視窗的說明，依實際的動作而不同。不認得的代號回傳 None（不執行）
+fn relocate_plan_note(plan: &str, zh: bool) -> Option<String> {
+    Some(match plan {
+        "copy-back" => msg(
+            zh,
+            "會先複製回原位置並逐檔核對，內容相同後才移除連結與另一顆磁碟上那份（永久移除，不進資源回收筒）。",
+            "The folder is copied back and every file is verified first. The link and the copy on the other drive are removed only after the contents match (permanently, not to the Recycle Bin).",
+        ),
+        "swap-back" => msg(
+            zh,
+            "搬移沒有完成，原本那份還在：會把它改回原名，不會重新複製。新位置的複本只移除內容相同的檔案（永久移除，不進資源回收筒），不同的留著。",
+            "The move did not finish and the original is still there: it is renamed back and nothing is copied. At the new location only files with identical content are removed (permanently, not to the Recycle Bin); anything different is kept.",
+        ),
+        "drop-copy" => msg(
+            zh,
+            "搬移沒有完成，資料在原位置，不會改動。會清掉新位置不完整的複本：只移除原位置有相同內容或沒寫完的檔案（永久移除，不進資源回收筒），其他的留著。",
+            "The move did not finish; the data is at its original location and is not changed. The incomplete copy at the new location is cleaned up: only files that also exist at the original location or were only partly written are removed (permanently, not to the Recycle Bin); anything else is kept.",
+        ),
+        "finish-undo" => msg(
+            zh,
+            "資料已經搬回原位置，不會重新複製。會重新核對剩下的那份，每個檔案在原位置都有相同內容時才移除（永久移除，不進資源回收筒），否則整份保留。",
+            "The data is already back at its original location and nothing is copied. What is left of the other copy is checked again and removed only if every file has identical content at the original location (permanently, not to the Recycle Bin); otherwise all of it is kept.",
+        ),
+        "close-record" => msg(zh, "資料已經在原位置，也沒有殘留。只會把紀錄標成已處理，不動任何檔案。", "The data is already at its original location and nothing is left over. Only the record is marked as handled; no files are touched."),
+        "finish-move" => msg(
+            zh,
+            "會重新核對剩下的原本那份，每個檔案在新位置都有相同內容時才移除（永久移除，不進資源回收筒），否則整份保留。",
+            "What is left of the original is checked again and removed only if every file has identical content at the new location (permanently, not to the Recycle Bin); otherwise all of it is kept.",
+        ),
+        _ => return None,
+    })
+}
+
 fn gb(v: &Value) -> String {
     format!("{:.2} GB", v.as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0))
 }
@@ -679,45 +717,37 @@ pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Resul
             }
             let (rp, rec) = relocate_record(&requested, zh)?;
             let (source, dest) = (row_str(&rec, "source"), row_str(&rec, "dest"));
-            let apply = arg_b(args, "apply");
-            let (title, note) = if undo {
-                (
-                    msg(zh, "把資料夾搬回原位置", "Move a folder back to its original location"),
-                    msg(
-                        zh,
-                        "會先複製回原位置並逐檔核對，內容相同後才移除連結與另一顆磁碟上那份（永久移除，不進資源回收筒）。",
-                        "The folder is copied back and every file is verified first. The link and the copy on the other drive are removed only after the contents match (permanently, not to the Recycle Bin).",
-                    ),
-                )
-            } else {
-                (
-                    msg(zh, "接續搬移：移除已核對過的原本那份", "Finish a move: remove the verified original"),
-                    msg(zh, "資料已完整搬到新位置並核對過；這一步永久移除剩下的原本那份，不進資源回收筒。", "The data was already moved and verified. This permanently removes what is left of the original, not to the Recycle Bin."),
-                )
-            };
-            if apply
-                && !confirm::ask(
-                    origin,
-                    zh,
-                    &title,
-                    &[
-                        msg(zh, &format!("原位置：{source}"), &format!("Original location: {source}")),
-                        msg(zh, &format!("新位置：{dest}"), &format!("New location: {dest}")),
-                        msg(zh, &format!("搬移時的大小：{}，狀態：{}", gb(&rec["bytes"]), row_str(&rec, "state")), &format!("Size when moved: {}, state: {}", gb(&rec["bytes"]), row_str(&rec, "state"))),
-                        msg(zh, &format!("搬移紀錄：{}", rp.display()), &format!("Move record: {}", rp.display())),
-                    ],
-                    &note,
-                )
-            {
-                return Ok(cancelled(zh));
-            }
             // 動作記在目前的工作階段；沒有時記在紀錄所在的那個，不為此建立新的
             let session = current_session(core)?.or_else(|| rp.parent().map(Path::to_path_buf)).unwrap_or_default();
-            let mut a = vec![PsArg::Str("SessionDir", session.to_string_lossy().into()), PsArg::Str("Record", rp.to_string_lossy().into()), lang_arg()];
-            if apply {
-                a.push(PsArg::Switch("Apply"));
+            let script = if undo { "relocate-undo.ps1" } else { "relocate-apply.ps1" };
+            let base = || vec![PsArg::Str("SessionDir", session.to_string_lossy().into()), PsArg::Str("Record", rp.to_string_lossy().into()), lang_arg()];
+            // 實際會做什麼要看磁碟上當下的狀況（紀錄的 state 可能已經過時），所以執行前一定先試跑，確認視窗照試跑的結果說明
+            let preview = scripts::run(&root, script, &base())?;
+            let plan = relocate_plan(&preview.output);
+            let note = plan.as_deref().and_then(|p| relocate_plan_note(p, zh));
+            let (Some(plan), Some(note), true, 0) = (plan, note, arg_b(args, "apply"), preview.exit_code) else {
+                // 只試跑，或試跑就被拒絕、沒有需要做的事
+                return Ok(finish(preview, json!({ "recordFile": rp })));
+            };
+            if !confirm::ask(
+                origin,
+                zh,
+                &if undo { msg(zh, "把資料夾搬回原位置", "Move a folder back to its original location") } else { msg(zh, "接續搬移：移除剩下的原本那份", "Finish a move: remove what is left of the original") },
+                &[
+                    msg(zh, &format!("原位置：{source}"), &format!("Original location: {source}")),
+                    msg(zh, &format!("新位置：{dest}"), &format!("New location: {dest}")),
+                    msg(zh, &format!("搬移時的大小：{}，狀態：{}", gb(&rec["bytes"]), row_str(&rec, "state")), &format!("Size when moved: {}, state: {}", gb(&rec["bytes"]), row_str(&rec, "state"))),
+                    msg(zh, &format!("搬移紀錄：{}", rp.display()), &format!("Move record: {}", rp.display())),
+                ],
+                &note,
+            ) {
+                return Ok(cancelled(zh));
             }
-            let out = scripts::run(&root, if undo { "relocate-undo.ps1" } else { "relocate-apply.ps1" }, &a)?;
+            let mut a = base();
+            a.push(PsArg::Switch("Apply"));
+            // 使用者確認之後情況變了（代號不同）時，腳本會拒絕執行
+            a.push(PsArg::Str("ExpectPlan", plan));
+            let out = scripts::run(&root, script, &a)?;
             return Ok(finish(out, json!({ "recordFile": rp })));
         }
         _ => {}
@@ -1026,6 +1056,26 @@ mod tests {
         // 桌面版前端收到的欄位名稱
         let v = serde_json::to_value(finish(RunOutput { exit_code: 0, output: String::new() }, Value::Null)).unwrap();
         assert_eq!(v, json!({ "ok": true, "cancelled": false, "exitCode": 0, "errorLines": 0, "output": "", "data": null }));
+    }
+
+    #[test]
+    fn relocate_plan_comes_from_the_dry_run() {
+        assert_eq!(relocate_plan("x\n試跑模式：沒有搬動任何檔案。 [plan swap-back]\n").as_deref(), Some("swap-back"));
+        assert_eq!(relocate_plan("[plan move] in the middle\n資料已經在原位置，沒有需要還原的。"), None);
+        // 只有 copy-back 會重新複製；其他動作的說明不能這樣寫
+        for zh in [true, false] {
+            for p in ["copy-back", "swap-back", "drop-copy", "finish-undo", "close-record", "finish-move"] {
+                let n = relocate_plan_note(p, zh).unwrap();
+                assert_eq!(n.contains(if zh { "先複製回原位置" } else { "is copied back" }), p == "copy-back", "{p}: {n}");
+            }
+            assert!(relocate_plan_note("move", zh).is_none() && relocate_plan_note("x", zh).is_none());
+        }
+        // 每個代號都要和腳本一致
+        let undo = include_str!("../../../../skills/pc-cleanup/scripts/windows/relocate-undo.ps1");
+        for p in ["copy-back", "swap-back", "drop-copy", "finish-undo", "close-record"] {
+            assert!(undo.contains(&format!("return '{p}'")), "{p}");
+        }
+        assert!(include_str!("../../../../skills/pc-cleanup/scripts/windows/relocate-apply.ps1").contains("[plan finish-move]"));
     }
 
     #[test]
