@@ -998,13 +998,14 @@ try {
         Run 'organize-plan.ps1' @('-SessionDir', $nwSession, '-Root', $nwWin, '-MinAgeMinutes', '0') | Out-Null
         $moved = @(Import-Csv -LiteralPath (Get-ChildItem $nwSession -Filter 'organize-plan-*.csv' | Select-Object -First 1).FullName | ForEach-Object { Split-Path $_.Source -Leaf })
         Assert ($moved -contains 'WER' -and $moved -contains 'ContainersX' -and $moved -notcontains 'containers') "organize-plan 不把它列入計畫（$($moved -join '、')）"
-        $err = ''; try { Remove-PccToRecycleBin -Path $nwPd -Bytes 1 } catch { $err = "$_" }; Assert ($err -match $nwMark -and (Test-Path -LiteralPath $nwPd)) '含有它的資料夾不送資源回收筒'
+        # 大小故意傳超過上限的值：就算這項判斷壞了，也只會因為放不下而失敗，不會真的把測試資料送進資源回收筒
+        $err = ''; try { Remove-PccToRecycleBin -Path $nwPd -Bytes ([int64]::MaxValue) } catch { $err = "$_" }; Assert ($err -match $nwMark -and (Test-Path -LiteralPath $nwPd)) '含有它的資料夾不送資源回收筒'
         $err = ''; try { Remove-PccTree -Path $nwPd } catch { $err = "$_" }
         Assert ($err -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx')) -and -not (Test-Path -LiteralPath (Join-Path $nwPd 'Other'))) 'Remove-PccTree 刪除其他內容，但不進入也不刪除容器資料'
     } finally {
         foreach ($k in $nwLinks.Keys) { [IO.Directory]::Delete((Join-Path $nw $k), $false) }
         # 改名之後，最後的清理（Remove-PccTree）才刪得掉
-        [IO.Directory]::Move($nwC, (Join-Path $nwWin 'c-done'))
+        if (Test-Path -LiteralPath $nwC) { [IO.Directory]::Move($nwC, (Join-Path $nwWin 'c-done')) }
     }
 
     Write-Host '== scan-app-data：依通則找快取、舊版本與大型資料 =='
