@@ -886,6 +886,127 @@ try {
     } finally { ${function:Get-PccLinkTarget} = $origLinkTarget }
     Assert ("${function:Get-PccDriveProblem}" -match 'Get-PccDeviceTargetProblem \$L \$targets \$Depth' -and $null -eq (Get-PccDriveProblem $work.Substring(0, 1))) 'Get-PccDriveProblem 用同一個函式判斷實際查到的對應；測試資料夾所在的磁碟通過檢查'
 
+    Write-Host '== 不進入 Windows 容器的資料 =='
+    # 真正的 ...\Microsoft\Windows\Containers\Layers 一列舉就洩漏核心記憶體，所以這裡只用自己建立的假 ProgramData。
+    # 資料夾名稱故意用小寫（比對不分大小寫）；layer 裡放大型檔案、git 專案與 node_modules，只要有一支程式走進去就會出現在結果裡
+    $nw = Join-Path (Get-PccResolved $work) 'nw'; $nwPd = Join-Path $nw 'ProgramData'; $nwWin = Join-Path $nwPd 'Microsoft\Windows'
+    $nwC = Join-Path $nwWin 'containers'; $nwLayer = Join-Path $nwC 'Layers\g1'; $nwIn = Join-Path $nwLayer 'Files\proj'
+    foreach ($d in (Join-Path $nwIn '.git'), (Join-Path $nwIn 'node_modules\m'), (Join-Path $nwWin 'WER'), (Join-Path $nwWin 'ContainersX'), (Join-Path $nwPd 'Other\Containers')) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+    [IO.File]::WriteAllBytes((Join-Path $nwLayer 'layer-big.vhdx'), (New-Object byte[] (2MB))); [IO.File]::WriteAllText((Join-Path $nwIn 'package.json'), '{}')
+    [IO.File]::WriteAllBytes((Join-Path $nwIn 'node_modules\m\i.js'), (New-Object byte[] 5000))
+    # 名稱相近但不是同一個位置的，照常計算：700 + 200 + 100 = 1000
+    [IO.File]::WriteAllBytes((Join-Path $nwWin 'WER\r.bin'), (New-Object byte[] 700)); [IO.File]::WriteAllBytes((Join-Path $nwWin 'ContainersX\x.bin'), (New-Object byte[] 200)); [IO.File]::WriteAllBytes((Join-Path $nwPd 'Other\Containers\o.bin'), (New-Object byte[] 100))
+    $nwLinks = [ordered]@{ 'j-ms' = (Join-Path $nwPd 'Microsoft'); 'j-c' = $nwC; 'j-layer' = $nwLayer }
+    foreach ($k in $nwLinks.Keys) { New-Item -ItemType Junction -Path (Join-Path $nw $k) -Target $nwLinks[$k] | Out-Null }
+    $nwNone = Join-Path $nw 'none'; $nwPlain = Join-Path $nw 'plain'; New-Item -ItemType Directory -Path $nwPlain | Out-Null; [IO.File]::WriteAllText((Join-Path $nwPlain 'a.txt'), 'a')
+    # 同一個 PowerShell 程序裡的磁碟機快取可能是前面測試用替身算出來的，這裡重新查
+    $script:PccDriveCheck = @{}
+    try {
+        # 1. 路徑檢查：各種寫法都認得出來，而且檢查時不開啟 Containers 裡面的任何項目
+        $nwForms = [ordered]@{
+            '直接指向' = $nwC; '大寫、結尾斜線' = $nwC.ToUpperInvariant() + '\'; '正斜線' = $nwC.Replace('\', '/') + '/'; '指到裡面' = $nwLayer; '\\?\ 前綴' = "\\?\$nwLayer"
+            '本機系統管理共用' = '\\localhost\' + $nwC.Substring(0, 1) + '$' + $nwC.Substring(2); '含 .. 的寫法' = (Join-Path $nwWin 'WER\..\Containers'); '上層是連結' = (Join-Path $nw 'j-ms\Windows\Containers\Layers')
+            '連結指向它' = (Join-Path $nw 'j-c'); '連結指到裡面' = (Join-Path $nw 'j-layer'); '連結後面還有路徑' = (Join-Path $nw 'j-c\Layers\g1')
+        }
+        $nwShort = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($nwC).ShortPath
+        if ((Split-Path $nwShort -Leaf) -match '~') { $nwForms['8.3 短檔名'] = $nwShort; $nwForms['8.3 短檔名裡面'] = Join-Path $nwShort 'Layers' } else { Write-Host '  （這顆磁碟沒有 8.3 短檔名，略過短檔名的檢查）' }
+        $origFinal = ${function:Get-PccFinalPath}; $script:nwOpened = New-Object System.Collections.Generic.List[string]
+        ${function:Get-PccFinalPath} = { param([string]$Path, [switch]$VolumeGuid) $script:nwOpened.Add($Path); & $origFinal -Path $Path -VolumeGuid:$VolumeGuid }
+        try { foreach ($k in $nwForms.Keys) { $why = Get-PccUnsafePathReason $nwForms[$k]; Assert ($why -eq $script:PccNoWalkReason) "$($k)：不接受，原因是容器資料$(if ($why -ne $script:PccNoWalkReason) { "（實際：$why）" })" } }
+        finally { ${function:Get-PccFinalPath} = $origFinal }
+        $nwDeep = @($script:nwOpened | Where-Object { $_ -match '\\(containers|contai~\d)\\' })
+        Assert ($nwDeep.Count -eq 0) "檢查時沒有開啟 Containers 裡面的項目（$($nwDeep -join '、')）"
+        foreach ($p in $nwPd, (Join-Path $nwWin 'ContainersX'), (Join-Path $nwPd 'Other\Containers'), (Join-Path $nw 'j-ms')) { Assert ($null -eq (Get-PccUnsafePathReason $p)) "不是這個位置的照常接受：$($p.Substring($nw.Length))" }
+        foreach ($p in 'C:\Users\All Users\Microsoft\Windows\Containers', 'C:\Windows.old\ProgramData\Microsoft\Windows\Containers\Layers') { Assert (Test-PccNoWalkPath $p) "字串比對也認得 $p" }
+
+        # 2. 走訪引擎：從上層走訪、起點是連結、起點直接指到裡面
+        foreach ($r in @(@($nwPd, 1000), @("\\?\$nwPd", 1000), @((Join-Path $nw 'j-ms'), 900))) {
+            $w = Invoke-PccWalk -Root $r[0] -MinBigBytes 1MB -Breakdown @(($r[0] + '\Windows'), ($r[0] + '\Microsoft\Windows'))
+            $f = Find-PccNamedItems -Root $r[0] -MaxDepth 12 -Match @('.git'); $s = Get-PccDirStats $r[0]
+            Assert ($w.Bytes -eq $r[1] -and $w.NotEntered.Count -eq 1 -and $w.BigFiles.Count -eq 0 -and $w.Errors -eq 0 -and -not @($w.Buckets | Where-Object { $_.Path -match '\\containers$' }).Count) "PccWalker 從 $($r[0].Substring($r[0].IndexOf('\nw\'))) 走訪時不進入，並記在 NotEntered（$($w.Bytes) 位元組）"
+            Assert ($f.Hits.Count -eq 0 -and $f.NotEntered.Count -eq 1) 'PccFinder 同樣不進入'
+            Assert ($s.Bytes -eq $r[1] -and $s.NotEntered.Count -eq 1) "Get-PccDirStats 同樣不進入（$($s.Bytes) 位元組）"
+        }
+        foreach ($p in $nwC, $nwLayer, "\\?\$nwLayer", (Join-Path $nw 'j-layer')) {
+            $w = Invoke-PccWalk -Root $p; $f = Find-PccNamedItems -Root $p -Match @('.git'); $s = Get-PccDirStats $p
+            Assert ($w.Dirs -eq 0 -and $w.NotEntered.Count -eq 1 -and $f.Dirs -eq 0 -and $f.NotEntered.Count -eq 1 -and $s.Files -eq 0 -and $s.NotEntered.Count -eq 1) "起點就在裡面時，三種走訪都不列舉：$($p.Substring($p.IndexOf('\nw\')))"
+        }
+        $w = Invoke-PccWalk -Root $nwPlain; Assert ($w.Bytes -eq 1 -and $w.NotEntered.Count -eq 0) '沒有這個資料夾時 NotEntered 是空的'
+        # 新的走訪程式也要用同一個判斷：每個宣告 FindFirstFileExW 的 C# 類別都插入 NoWalk，PowerShell 的逐層走訪都呼叫 Test-PccNoWalkDir，不用 -Recurse
+        foreach ($sf in Get-ChildItem $scripts -Filter *.ps1) {
+            $src = @([IO.File]::ReadAllLines($sf.FullName) | Where-Object { $_ -notmatch '^\s*(#|//)' })
+            $nDecl = @($src | Where-Object { $_ -match 'static extern IntPtr FindFirstFileExW' }).Count; $nUse = @($src | Where-Object { $_ -match '^/\*PCC_NOWALK\*/$' }).Count
+            $nList = @($src | Where-Object { $_ -match '\.GetFileSystemInfos\(' }).Count; $nChk = @($src | Where-Object { $_ -match "-eq 'Containers' -and .*Test-PccNoWalkDir" }).Count
+            $nRec = @($src | Where-Object { $_ -match '(Get-ChildItem|\bgci|\bdir)\b.*\s-Recurse|AllDirectories' }).Count
+            Assert ($nDecl -eq $nUse -and $nList -le $nChk -and $nRec -eq 0) "$($sf.Name)：走訪都經過容器資料的判斷（C# $nUse/$nDecl、PowerShell $nChk/$nList、-Recurse $nRec）"
+        }
+
+        # 3. 掃描腳本：JSON 與文字輸出都看得出有一個位置刻意沒掃
+        $nwMark = 'wcifs\.sys'; $nwSession = Join-Path $work 'nw-session'; $nwDevArgs = @('-MinItemMB', '0', '-MinImageMB', '1', '-ClaudeTempDir', $nwNone, '-CodexDirs', $nwNone, '-SkipAppCaches')
+        $o = Run 'scan-large-items.ps1' @('-SessionDir', $nwSession, '-Roots', $nwPd, '-MinSizeMB', '1', '-ExcludePattern', 'pcc-no-match')
+        $j = Read-PccJson (Join-Path $nwSession 'large-items.json'); $sk = @($j.skippedRoots)
+        Assert ($sk.Count -eq 1 -and $sk[0].Path -eq $nwC -and $sk[0].Code -eq 'container-layers' -and $sk[0].Reason -match $nwMark -and $j.rootTotals[0].Bytes -eq 1000 -and @($j.largeFiles).Count -eq 0) "scan-large-items 走訪途中遇到時不進入，列在 skippedRoots（$($j.rootTotals[0].Bytes) 位元組）"
+        Assert ($o -match $nwMark -and $o -match '大小沒有計入' -and $o -notmatch '不在本機固定磁碟') 'scan-large-items 的文字輸出說明原因'
+        $o = Run 'scan-git-projects.ps1' @('-SessionDir', $nwSession, '-Roots', $nwPd, '-MaxDepth', '12')
+        $j = Read-PccJson (Join-Path $nwSession 'git-projects.json'); $sk = @($j.scope.skippedRoots)
+        Assert (@($j.projects).Count -eq 0 -and $sk.Count -eq 1 -and $sk[0].Path -eq $nwC -and $sk[0].Reason -eq 'container-layers' -and $o -match $nwMark) 'scan-git-projects 不進入，JSON 與文字輸出都說明'
+        $o = Run 'scan-dev-artifacts.ps1' (@('-SessionDir', $nwSession, '-Roots', $nwPd) + $nwDevArgs)
+        $j = Read-PccJson (Join-Path $nwSession 'dev-artifacts.json'); $sk = @($j.skippedPaths)
+        Assert (@($j.items).Count -eq 0 -and @($j.excludedImages).Count -eq 0 -and $sk.Count -eq 1 -and $sk[0].Path -eq $nwC -and $sk[0].Code -eq 'container-layers' -and $o -match $nwMark -and $o -notmatch '不在本機固定磁碟') 'scan-dev-artifacts 不進入，JSON 與文字輸出都說明'
+        # 產物與工作區的量測（不經過主要走訪）也不進入，並當成讀不完整；類別在另一支腳本裡，取出來編譯
+        $nwDev = [IO.File]::ReadAllText((Join-Path $scripts 'scan-dev-artifacts.ps1')); $nwCs = [regex]::Match($nwDev, "(?s)Add-Type -TypeDefinition \(@'\r?\n(.*?)\r?\n'@\.Replace").Groups[1].Value
+        if (-not ('PccDevWalker' -as [type])) { Add-Type -TypeDefinition $nwCs.Replace('/*PCC_NOWALK*/', $script:PccNoWalkCs) }
+        $m = [PccDevWalker]::Measure([string[]]@($nwPd, $nwLayer), [datetime]::Now, 1); $ws = [PccDevWalker]::Workspaces([string[]]@($nwPd, $nwLayer), [string[]]@('', ''), [datetime]::Now, 1MB, 1)
+        Assert ($m[0].Bytes -eq 1000 -and $m[0].Errors -eq 1 -and $m[1].Files -eq 0 -and $m[1].Errors -eq 1) "Measure 不進入（$($m[0].Bytes)、$($m[1].Files)）"
+        Assert ($ws[0].Bytes -eq 1000 -and $ws[0].Errors -eq 1 -and $ws[0].GitRepos.Count -eq 0 -and $ws[1].Files -eq 0 -and $ws[1].Errors -eq 1) "Workspaces 不進入（$($ws[0].Bytes)、$($ws[1].Files)）"
+        # -Roots 直接指到裡面：說明為何沒掃，不改掃別的地方
+        foreach ($p in ($nwC + '\'), "\\?\$nwLayer", (Join-Path $nw 'j-layer')) {
+            $s2 = Join-Path $work ('nw-root-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); $o = Run 'scan-large-items.ps1' @('-SessionDir', $s2, '-Roots', $p, '-MinSizeMB', '1', '-ExcludePattern', 'pcc-no-match')
+            $j = Read-PccJson (Join-Path $s2 'large-items.json')
+            Assert (@($j.roots).Count -eq 0 -and @($j.rootTotals).Count -eq 0 -and @($j.skippedRoots).Count -eq 1 -and $j.skippedRoots[0].Code -eq 'container-layers' -and $o -match $nwMark) "scan-large-items -Roots $($p.Substring($p.IndexOf('\nw\'))) 沒有掃，並說明原因"
+        }
+        $s2 = Join-Path $work 'nw-root-en'
+        $o = Run 'scan-git-projects.ps1' @('-SessionDir', $s2, '-Roots', $nwLayer, '-Lang', 'en'); $j = Read-PccJson (Join-Path $s2 'git-projects.json')
+        Assert (@($j.projects).Count -eq 0 -and $j.scope.skippedRoots[0].Reason -eq 'container-layers' -and $o -match 'not scanned on purpose') 'scan-git-projects -Roots 指到裡面時說明原因（英文）'
+        $o = Run 'scan-dev-artifacts.ps1' (@('-SessionDir', $s2, '-Roots', $nwLayer, '-Lang', 'en') + $nwDevArgs); $j = Read-PccJson (Join-Path $s2 'dev-artifacts.json')
+        Assert (@($j.walk).Count -eq 0 -and $j.skippedPaths[0].Code -eq 'container-layers' -and $o -match 'not scanned on purpose' -and $o -notmatch 'not on a local fixed drive') 'scan-dev-artifacts -Roots 指到裡面時說明原因（英文）'
+        # scan-system-items 的 Measure-Folder（Windows.old 可能含舊系統的容器資料）：標成下限並附原因。只取出函式，不執行整支腳本
+        $nwAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'scan-system-items.ps1'), [ref]$null, [ref]$null)
+        . ([scriptblock]::Create($nwAst.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Measure-Folder' }, $true).Extent.Text))
+        $m = Measure-Folder $nwPd; $m2 = Measure-Folder $nwPlain
+        Assert ($m.Status -eq 'partial' -and $m.Measure -eq 'lower-bound' -and $m.Bytes -eq 1000 -and $m.Skipped -match $nwMark -and $m2.Status -eq 'ok' -and -not $m2.Skipped) 'scan-system-items 把含有容器資料的資料夾標成下限並附原因'
+
+        # 4. 報告：三支掃描記到同一個位置時只列一次；沒有遇到的電腦看不到任何相關文字
+        foreach ($l in @(@('zh-TW', '沒有掃的位置', '大小沒有計入'), @('en', 'Not scanned: ', 'its size is not counted'))) {
+            Run 'build-report.ps1' @('-SessionDir', $nwSession, '-Lang', $l[0]) | Out-Null
+            $h = [IO.File]::ReadAllText((Join-Path $nwSession 'report.html'), [Text.Encoding]::UTF8)
+            Assert ($h.Contains($l[1]) -and $h.Contains($l[2]) -and [regex]::Matches($h, [regex]::Escape("<code>$nwC</code>")).Count -eq 1) "報告說明有一個位置沒有掃，只列一次（$($l[0])）"
+        }
+        $s2 = Join-Path $work 'nw-plain'; $o = Run 'scan-large-items.ps1' @('-SessionDir', $s2, '-Roots', $nwPlain, '-MinSizeMB', '1')
+        $o += Run 'scan-git-projects.ps1' @('-SessionDir', $s2, '-Roots', $nwPlain); $o += Run 'scan-dev-artifacts.ps1' (@('-SessionDir', $s2, '-Roots', $nwPlain) + $nwDevArgs); $o += Run 'build-report.ps1' @('-SessionDir', $s2)
+        $h = [IO.File]::ReadAllText((Join-Path $s2 'report.html'), [Text.Encoding]::UTF8)
+        Assert ($o -notmatch 'wcifs|容器' -and $h -notmatch 'wcifs|沒有掃的位置' -and @((Read-PccJson (Join-Path $s2 'large-items.json')).skippedRoots).Count -eq 0) '沒有這個資料夾時，輸出、JSON 與報告都沒有多餘訊息'
+
+        # 5. 清理與整理：不列舉、不刪除裡面的東西（錯誤訊息會依寬度換行，比對前先去掉空白）
+        foreach ($p in $nwLayer, (Join-Path $nw 'j-layer')) {
+            foreach ($n in 'clear-folder.ps1', 'clean-old-files.ps1') { $o = (Run $n @('-SessionDir', $nwSession, '-Path', $p)) -replace '\s'; Assert ($o -match '拒絕清理這個位置' -and $o -match $nwMark) "$n 拒絕 $($p.Substring($nw.Length))" }
+        }
+        (Get-Item -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx')).LastWriteTime = (Get-Date).AddDays(-30); (Get-Item -LiteralPath (Join-Path $nwWin 'WER\r.bin')).LastWriteTime = (Get-Date).AddDays(-30)
+        $o = Run 'clean-old-files.ps1' @('-SessionDir', $nwSession, '-Path', $nwPd)
+        Assert ($o -match '符合條件：1 個檔案' -and $o -match $nwMark) 'clean-old-files 從上層清理時不進入，並說明'
+        $o = (Run 'organize-plan.ps1' @('-SessionDir', $nwSession, '-Root', $nwC, '-AllowUnsafeRoot')) -replace '\s'; Assert ($o -match '不能整理這個位置' -and $o -match $nwMark) 'organize-plan 拒絕，-AllowUnsafeRoot 也不放寬'
+        Run 'organize-plan.ps1' @('-SessionDir', $nwSession, '-Root', $nwWin, '-MinAgeMinutes', '0') | Out-Null
+        $moved = @(Import-Csv -LiteralPath (Get-ChildItem $nwSession -Filter 'organize-plan-*.csv' | Select-Object -First 1).FullName | ForEach-Object { Split-Path $_.Source -Leaf })
+        Assert ($moved -contains 'WER' -and $moved -contains 'ContainersX' -and $moved -notcontains 'containers') "organize-plan 不把它列入計畫（$($moved -join '、')）"
+        $err = ''; try { Remove-PccToRecycleBin -Path $nwPd -Bytes 1 } catch { $err = "$_" }; Assert ($err -match $nwMark -and (Test-Path -LiteralPath $nwPd)) '含有它的資料夾不送資源回收筒'
+        $err = ''; try { Remove-PccTree -Path $nwPd } catch { $err = "$_" }
+        Assert ($err -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx')) -and -not (Test-Path -LiteralPath (Join-Path $nwPd 'Other'))) 'Remove-PccTree 刪除其他內容，但不進入也不刪除容器資料'
+    } finally {
+        foreach ($k in $nwLinks.Keys) { [IO.Directory]::Delete((Join-Path $nw $k), $false) }
+        # 改名之後，最後的清理（Remove-PccTree）才刪得掉
+        [IO.Directory]::Move($nwC, (Join-Path $nwWin 'c-done'))
+    }
+
     Write-Host '== scan-app-data：依通則找快取、舊版本與大型資料 =='
     $fp = Join-Path $work 'fakeprofile'
     $fL = Join-Path $fp 'AppData\Local'; $fR = Join-Path $fp 'AppData\Roaming'; $fT = Join-Path $work 'faketemp'

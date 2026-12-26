@@ -18,6 +18,7 @@ $SessionDir = Get-PccSessionDir $SessionDir
 # 先只用字串與磁碟代號確認在本機固定磁碟上（UNC、網路磁碟機、路徑上指到外部的連結都不接受），通過後才解析路徑；
 # -AllowUnsafeRoot 不會放寬這一項
 $rootWhy = Get-PccUnsafePathReason (ConvertTo-PccArgPath $Root)
+if ($rootWhy -eq $script:PccNoWalkReason) { throw (Msg "不能整理這個位置：$Root（$rootWhy）" "This location cannot be organized: $Root ($rootWhy)") }
 if ($rootWhy) { throw (Msg "只能整理本機固定磁碟上的資料夾：$Root（$rootWhy）" "Only folders on a local fixed drive can be organized: $Root ($rootWhy)") }
 $Root = (Resolve-Path -LiteralPath $Root).ProviderPath.TrimEnd('\')
 
@@ -103,7 +104,8 @@ foreach ($f in $files) {
 }
 
 if ($rules.subfolders.move) {
-    Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object { $reserved -notcontains $_.Name -and -not (Test-OrganizeLogFolder $_.FullName) } |
+    # Windows 容器的資料（見 common.ps1 的 PccNoWalkReason）不列舉也不搬
+    Get-ChildItem -LiteralPath $Root -Directory -Force | Where-Object { -not ($_.Name -eq 'Containers' -and (Test-PccNoWalkDir $_.FullName)) } | Where-Object { $reserved -notcontains $_.Name -and -not (Test-OrganizeLogFolder $_.FullName) } |
         Where-Object { if (Test-PccBusy $_) { $busyCount++; $false } else { $true } } | ForEach-Object {
         Add-Plan $_.FullName 'Move' (Join-Path (Join-Path $Root $rules.subfolders.target) $_.Name) (Msg '子資料夾集中' 'gather subfolders') $rules.subfolders.target
     }

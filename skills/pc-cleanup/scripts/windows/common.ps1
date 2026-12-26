@@ -67,15 +67,63 @@ function Resolve-PccRealPath {
     return $item.FullName
 }
 
+# ---- 不進入 Windows 容器的資料（...\Microsoft\Windows\Containers） ----
+# 啟用 Windows 沙箱或容器功能後，%ProgramData%\Microsoft\Windows\Containers\Layers 底下會有很多 layer。列舉或開啟 layer 裡的資料夾時，
+# wcifs.sys 每次都洩漏一份核心記憶體，只有重新啟動才會釋放（https://github.com/microsoft/Windows-Containers/issues/646）；掃整顆系統磁碟一次約 0.6～1 GB。
+# 所以所有會往下走訪的程式都不進入這個資料夾（整個 Containers，不只 Layers），並記下來讓使用者知道這裡沒有掃、大小沒有計入。
+# 只比對路徑裡完整的 \Microsoft\Windows\Containers 三段，不要求前面是 ProgramData：
+# 使用者資料夾旁的 All Users、搬到別處的 ProgramData、Windows.old 與另一套 Windows 裡的同一個位置都算。
+$script:PccNoWalkReason = Msg '刻意不掃：這裡是 Windows 沙箱／容器的資料，列舉它會讓 Windows 的 wcifs.sys 洩漏核心記憶體，重新啟動才會釋放；大小沒有計入' 'not scanned on purpose: this is Windows Sandbox / container data, and listing it makes the Windows driver wcifs.sys leak kernel memory until the next restart; its size is not counted'
+function Test-PccNoWalkPath([string]$Path) {
+    # 只比對字串，不碰檔案系統
+    if (-not $Path) { return $false }
+    ($Path.Replace('/', '\').TrimEnd('\') + '\').IndexOf('\Microsoft\Windows\Containers\', [StringComparison]::OrdinalIgnoreCase) -ge 0
+}
+function Test-PccNoWalkDir([string]$Path) {
+    # 走訪時用：字面不符合時再看實際位置（起點可能經由 junction 或短檔名落在裡面）。只開啟這個資料夾本身取得路徑，不列舉
+    (Test-PccNoWalkPath $Path) -or (Test-PccNoWalkPath (Get-PccFinalPath $Path))
+}
+function Test-PccNoWalkArg([string]$Path) {
+    # 使用者或呼叫端指定的路徑：逐段檢查（見 Get-PccUnsafePathReason），不會開啟 Containers 裡面的任何項目
+    (Get-PccUnsafePathReason (ConvertTo-PccArgPath $Path)) -eq $script:PccNoWalkReason
+}
+# C# 走訪器共用的同一個判斷：插入各走訪器的類別裡（各自編譯成獨立的組件，不能互相參照），新的走訪器也要用它。
+# Hit：起點與每個名稱是 Containers 的子資料夾都要檢查，符合就不進入、記進結果的 NotEntered。字面不符合時才開啟資料夾本身取得實際位置，不列舉。
+$script:PccNoWalkCs = @'
+    static class NoWalk {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandleW(IntPtr handle, System.Text.StringBuilder buffer, uint length, uint flags);
+        [DllImport("kernel32.dll")]
+        static extern bool CloseHandle(IntPtr handle);
+        static bool Match(string p) { return (p.Replace('/', '\\').TrimEnd('\\') + @"\").IndexOf(@"\Microsoft\Windows\Containers\", StringComparison.OrdinalIgnoreCase) >= 0; }
+        static string Final(string p) {
+            IntPtr h = CreateFileW(Long(p.TrimEnd('\\') + @"\"), 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+            if (h == new IntPtr(-1)) return "";
+            try {
+                System.Text.StringBuilder sb = new System.Text.StringBuilder(32768);
+                uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+                return n == 0 || n >= sb.Capacity ? "" : sb.ToString();
+            } finally { CloseHandle(h); }
+        }
+        public static bool Hit(string p) { return Match(p) || Match(Final(p)); }
+        public static bool HitChild(string name, string full) { return name.Equals("Containers", StringComparison.OrdinalIgnoreCase) && Hit(full); }
+    }
+'@
+
 function Get-PccDirStats {
     # 計算資料夾大小。不跟隨子層的 junction / symlink，避免重複計算或計到別的磁碟。
     # 根目錄本身若是 junction，會改掃描實際位置（呼叫端可用 Resolve-PccRealPath 得知真實位置）。
+    # NotEntered：刻意不進入的 Windows 容器資料（見 PccNoWalkReason），大小沒有計入。
     param(
         [string]$Path,
         [datetime]$OlderThan = [datetime]::MaxValue
     )
-    $result = [pscustomobject]@{ Bytes = [int64]0; Files = 0; OldBytes = [int64]0; OldFiles = 0; SkippedLinks = 0; Errors = 0 }
+    $result = [pscustomobject]@{ Bytes = [int64]0; Files = 0; OldBytes = [int64]0; OldFiles = 0; SkippedLinks = 0; Errors = 0; NotEntered = @() }
+    if (Test-PccNoWalkPath $Path) { $result.NotEntered = @($Path); return $result }
     $real = Resolve-PccRealPath $Path
+    if ($real -and (Test-PccNoWalkDir $real)) { $result.NotEntered = @($real); return $result }
     if (-not $real -or -not (Test-Path -LiteralPath $real -PathType Container)) { return $result }
     $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
     $stack.Push((New-Object System.IO.DirectoryInfo $real))
@@ -86,7 +134,10 @@ function Get-PccDirStats {
             if (Test-PccReparsePoint $e) {
                 if ($e -is [System.IO.DirectoryInfo]) { $result.SkippedLinks++; continue }
             }
-            if ($e -is [System.IO.DirectoryInfo]) { $stack.Push($e); continue }
+            if ($e -is [System.IO.DirectoryInfo]) {
+                if ($e.Name -eq 'Containers' -and (Test-PccNoWalkDir $e.FullName)) { $result.NotEntered += $e.FullName; continue }
+                $stack.Push($e); continue
+            }
             $len = ([System.IO.FileInfo]$e).Length
             $result.Bytes += $len; $result.Files++
             if ($e.LastWriteTime -lt $OlderThan) { $result.OldBytes += $len; $result.OldFiles++ }
@@ -99,8 +150,9 @@ function Initialize-PccWalker {
     # 編譯一次快速走訪器（C#，直接呼叫 FindFirstFileExW）。PowerShell 逐項處理每個檔案太慢，掃整顆磁碟要十分鐘以上。
     # 規則與 Get-PccDirStats 一致：不跟隨 junction／符號連結（名稱代理類型的 reparse point）；
     # 雲端資料夾（OneDrive 等非名稱代理的 reparse point）照常走訪；只在雲端、本機沒有內容的檔案另外統計，不計入大小。
+    # Windows 容器的資料不進入（NoWalk，見 PccNoWalkReason），路徑記在 NotEntered。
     if ('PccWalker' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    Add-Type -TypeDefinition (@'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -113,10 +165,13 @@ public class PccWalkResult {
     // NewestFileTime：走訪到的檔案（不含只在雲端的檔案）中最新的修改時間（FILETIME；0 表示沒有檔案）
     public long NewestFileTime;
     public List<string> DeniedSamples = new List<string>();
+    // NotEntered：刻意不進入的 Windows 容器資料；大小沒有計入
+    public List<string> NotEntered = new List<string>();
     public List<PccBigFile> BigFiles = new List<PccBigFile>();
     public List<PccBucket> Buckets = new List<PccBucket>();
 }
 public static class PccWalker {
+/*PCC_NOWALK*/
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct FindData {
         public uint Attr; public FT Created; public FT Accessed; public FT Written;
@@ -160,6 +215,7 @@ public static class PccWalker {
     public static PccWalkResult Walk(string root, long minBig, string[] breakdown, string[] skip, int threads, DateTime olderThan) {
         DateTime t0 = DateTime.UtcNow;
         PccWalkResult res = new PccWalkResult(); res.Root = root;
+        if (NoWalk.Hit(root)) { res.NotEntered.Add(root); return res; }
         HashSet<string> bp = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (breakdown != null) foreach (string b in breakdown) if (!String.IsNullOrEmpty(b)) bp.Add(Trim(b));
         HashSet<string> sk = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -223,6 +279,7 @@ public static class PccWalker {
                             if ((a & DIR) != 0) {
                                 if ((a & REPARSE) != 0 && (d.Reserved0 & NAME_SURROGATE) != 0) { links++; continue; }
                                 if (sk.Contains(full)) continue;
+                                if (NoWalk.HitChild(name, full)) { lock (res.NotEntered) res.NotEntered.Add(full); continue; }
                                 kids.Add(new KeyValuePair<string, int[]>(full, isParent ? Add(bk, NewBucket(dir, full, false)) : bk));
                                 continue;
                             }
@@ -261,7 +318,7 @@ public static class PccWalker {
         }
     }
 }
-'@
+'@.Replace('/*PCC_NOWALK*/', $script:PccNoWalkCs))
 }
 
 function Invoke-PccWalk {
@@ -594,10 +651,13 @@ function Get-PccRecycleBinBlocker {
 function Remove-PccToRecycleBin {
     # 送資源回收筒。無法確定能進資源回收筒時丟出例外、不刪除，避免被 Windows 直接永久刪除。
     param([string]$Path, [int64]$Bytes = -1)
-    if ($Bytes -lt 0) {
-        $item = Get-Item -LiteralPath $Path -Force
-        $Bytes = if ($item.PSIsContainer) { (Get-PccDirStats $item.FullName).Bytes } else { $item.Length }
-    }
+    # 資料夾一律先走訪一次：裡面有 Windows 容器的資料時大小會低估（可能超過上限而被永久刪除），殼層刪除時也會走進去
+    if (Test-PccNoWalkPath $Path) { throw "${Path}: $script:PccNoWalkReason" }
+    if (Test-Path -LiteralPath $Path -PathType Container) {
+        $st = Get-PccDirStats (Get-Item -LiteralPath $Path -Force).FullName
+        if ($st.NotEntered.Count) { throw "$($st.NotEntered[0]): $script:PccNoWalkReason" }
+        if ($Bytes -lt 0) { $Bytes = $st.Bytes }
+    } elseif ($Bytes -lt 0) { $Bytes = (Get-Item -LiteralPath $Path -Force).Length }
     $blocker = Get-PccRecycleBinBlocker -Path $Path -Bytes $Bytes
     if ($blocker) { throw (Msg "無法送資源回收筒（為避免被直接永久刪除，已保留原檔）：$blocker" "Cannot send to the Recycle Bin (original kept to avoid permanent deletion): $blocker") }
     Add-Type -AssemblyName Microsoft.VisualBasic
@@ -630,7 +690,9 @@ function Remove-PccTree {
     # 刪除一個檔案或資料夾（資料夾連同內容），但不跟進 junction／符號連結：遇到連結只刪除連結本身，不碰它指向的內容。
     # Windows PowerShell 5.1 的 Remove-Item -Recurse 遇到資料夾連結時會跟進去，把目標（可能在別顆磁碟）的內容一起刪掉，所以不用它。
     # 唯讀屬性會先清掉再刪（快取裡常見，例如 git 物件）。有項目刪不掉時，先刪完其他能刪的，最後再丟出例外。
+    # 不進入 Windows 容器的資料（見 PccNoWalkReason）：留在原地，算成刪不掉的項目。
     param([Parameter(Mandatory)][string]$Path)
+    if (Test-PccNoWalkPath $Path) { throw "${Path}: $script:PccNoWalkReason" }
     $ro = [System.IO.FileAttributes]::ReadOnly
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if (Test-PccReparsePoint $item) {
@@ -641,6 +703,7 @@ function Remove-PccTree {
         if ($item.Attributes -band $ro) { $item.Attributes = $item.Attributes -band (-bnot $ro) }
         [System.IO.File]::Delete($item.FullName); return
     }
+    if (Test-PccNoWalkDir $item.FullName) { throw "${Path}: $script:PccNoWalkReason" }
     $errors = 0; $firstError = $null
     $dirs = New-Object System.Collections.Generic.List[System.IO.DirectoryInfo]
     $stack = New-Object System.Collections.Generic.Stack[System.IO.DirectoryInfo]
@@ -654,6 +717,7 @@ function Remove-PccTree {
                     # 連結：只刪除連結本身（RemoveDirectory／DeleteFile 都不會碰到目標）
                     if ($e -is [System.IO.DirectoryInfo]) { [System.IO.Directory]::Delete($e.FullName, $false) } else { [System.IO.File]::Delete($e.FullName) }
                 } elseif ($e -is [System.IO.DirectoryInfo]) {
+                    if ($e.Name -eq 'Containers' -and (Test-PccNoWalkDir $e.FullName)) { throw "$($e.FullName): $script:PccNoWalkReason" }
                     $stack.Push($e)
                 } else {
                     if ($e.Attributes -band $ro) { $e.Attributes = $e.Attributes -band (-bnot $ro) }
@@ -678,15 +742,17 @@ function Initialize-PccFinder {
     # 廣度優先走訪，找出名稱符合的項目。規則與 PccWalker 一致：不跟隨 junction／符號連結（名稱代理類型的 reparse point）。
     # 找到的資料夾本身不再往下走（例如找到 Cache 就不進 Cache 裡面），但它的上層會繼續往下，
     # 所以 repo 裡的 .claude\worktrees\<名稱> 這類放在專案底下的 worktree 也找得到。
+    # Windows 容器的資料不進入（NoWalk，見 PccNoWalkReason），路徑記在 NotEntered。
     if ('PccFinder' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    Add-Type -TypeDefinition (@'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using FT = System.Runtime.InteropServices.ComTypes.FILETIME;
 public class PccFindHit { public string Path; public string Parent; public string Name; public bool IsDir; public bool IsLink; public int Depth; }
-public class PccFindResult { public List<PccFindHit> Hits = new List<PccFindHit>(); public bool Truncated; public long Dirs; public int Errors; public int SkippedLinks; }
+public class PccFindResult { public List<PccFindHit> Hits = new List<PccFindHit>(); public bool Truncated; public long Dirs; public int Errors; public int SkippedLinks; public List<string> NotEntered = new List<string>(); }
 public static class PccFinder {
+/*PCC_NOWALK*/
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct FindData {
         public uint Attr; public FT Created; public FT Accessed; public FT Written;
@@ -717,6 +783,7 @@ public static class PccFinder {
     }
     public static PccFindResult Find(string root, int maxDepth, string[] match, bool matchFiles, string[] skipNames, string[] skipPaths, long maxDirs, bool reportLinks) {
         PccFindResult res = new PccFindResult();
+        if (NoWalk.Hit(root)) { res.NotEntered.Add(root); return res; }
         HashSet<string> m = new HashSet<string>(match ?? new string[0], StringComparer.OrdinalIgnoreCase);
         HashSet<string> sn = new HashSet<string>(skipNames ?? new string[0], StringComparer.OrdinalIgnoreCase);
         List<string> snPrefix = new List<string>();
@@ -762,7 +829,9 @@ public static class PccFinder {
                     bool pre = false;
                     foreach (string x in snPrefix) if (name.StartsWith(x, StringComparison.OrdinalIgnoreCase)) { pre = true; break; }
                     if (pre) continue;
-                    if (depth + 1 < maxDepth) q.Enqueue(new KeyValuePair<string, int>(full, depth + 1));
+                    if (depth + 1 >= maxDepth) continue;
+                    if (NoWalk.HitChild(name, full)) { res.NotEntered.Add(full); continue; }
+                    q.Enqueue(new KeyValuePair<string, int>(full, depth + 1));
                 } while (FindNextFileW(h, out d));
             } catch (Exception) { res.Errors++; }
             finally { FindClose(h); }
@@ -770,7 +839,7 @@ public static class PccFinder {
         return res;
     }
 }
-'@
+'@.Replace('/*PCC_NOWALK*/', $script:PccNoWalkCs))
 }
 
 function Find-PccNamedItems {
@@ -816,7 +885,8 @@ function Get-PccGitDefaultRoots {
     $skipped = New-Object System.Collections.Generic.List[object]
     foreach ($c in $cand) {
         # 先確認是本機固定磁碟上的路徑（白名單），才去開啟它
-        if (Get-PccUnsafePathReason $c) { $skipped.Add([pscustomobject]@{ Path = $c; Reason = 'not-local' }); continue }
+        $why = Get-PccUnsafePathReason $c
+        if ($why) { $skipped.Add([pscustomobject]@{ Path = $c; Reason = (Get-PccSkipCode $why) }); continue }
         if (-not (Test-Path -LiteralPath $c -PathType Container)) { continue }
         $real = Resolve-PccRealPath $c
         if (-not $real) { continue }
@@ -874,6 +944,7 @@ function Get-PccDeviceTargetProblem([string]$Letter, [string[]]$Targets, [int]$D
         if ($t -match '^\\Device\\HarddiskVolume\d+$') { continue }
         if ($t -match '^\\\?\?\\([A-Za-z]:\\.*)$' -and $Depth -lt 4) {
             $r = Get-PccUnsafePathReason $Matches[1] ($Depth + 1)
+            if ($r -eq $script:PccNoWalkReason) { return $r }
             if ($r) { return "drive ${Letter}: is substituted for $t ($r)" }
             continue
         }
@@ -916,13 +987,19 @@ function ConvertTo-PccArgPath([string]$Path) {
     if (-not $base) { return $Path }
     [System.IO.Path]::Combine($base, $Path)
 }
+function Get-PccSkipCode([string]$Reason) {
+    # Get-PccUnsafePathReason 的原因 → 掃描結果裡的代碼
+    if ($Reason -eq $script:PccNoWalkReason) { 'container-layers' } else { 'not-local' }
+}
 function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
     # 白名單：完整路徑必須是「X:\」開頭、所在磁碟通過 Get-PccDriveProblem，且沿途的 junction／符號連結目標也符合同樣條件。
     # 路徑尾端不存在的部分不檢查（git 開檔會在本機失敗）；其他讀不到的情況、其他種類的 reparse point 都不接受。沒問題回傳 $null。
     # 順序：先只看字串（形式與字元），再只看磁碟代號（DriveType、QueryDosDevice），都通過後才正規化路徑、逐段讀屬性，
     # 避免 UNC、網路磁碟機上的路徑在檢查前就被開啟（例如 GetFullPath 展開 8.3 短檔名時會經 SMB 連到外部主機）。
+    # 指到 Windows 容器資料（見 PccNoWalkReason）的路徑也不接受，原因固定是 $script:PccNoWalkReason。每一段先比對再讀屬性，不會開啟 Containers 裡面的項目。
     if ($Depth -gt 8) { return 'too many nested links' }
     if (-not $Path) { return 'empty path' }
+    if (Test-PccNoWalkPath $Path) { return $script:PccNoWalkReason }
     if ($Path -notmatch '^[A-Za-z]:[\\/]') { return 'not an absolute path on a drive letter' }
     if ($Path -match '[\x00-\x1f\x7f?*"<>|\uE000]' -or $Path.IndexOf(':', 2) -ge 0) { return 'contains characters that are not allowed in a local path' }
     $dp = Get-PccDriveProblem $Path.Substring(0, 1) $Depth
@@ -932,8 +1009,10 @@ function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
     $dp = Get-PccDriveProblem $full.Substring(0, 1) $Depth
     if ($dp) { return $dp }
     $cur = $full.Substring(0, 3)
-    foreach ($part in ($full.Substring(3) -split '\\' | Where-Object { $_ })) {
-        $cur = [System.IO.Path]::Combine($cur, $part)
+    $parts = @($full.Substring(3) -split '\\' | Where-Object { $_ })
+    for ($pi = 0; $pi -lt $parts.Count; $pi++) {
+        $cur = [System.IO.Path]::Combine($cur, $parts[$pi])
+        if (Test-PccNoWalkPath $cur) { return $script:PccNoWalkReason }
         $attr = $null
         try { $attr = [System.IO.File]::GetAttributes($cur) }
         catch [System.IO.FileNotFoundException] { return $null }
@@ -945,8 +1024,18 @@ function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
             if ($lt -ne 'Junction' -and $lt -ne 'SymbolicLink') { return "reparse point that is not a junction or symbolic link: $cur" }
             $t = Get-PccLinkTarget $cur
             if (-not $t) { return "link target could not be read: $cur" }
-            $r = Get-PccUnsafePathReason $t ($Depth + 1)
+            # 連結後面還沒檢查的部分接在目標後面一起檢查：連結指到上層、後面幾段才進入 Windows 容器資料時也擋得到
+            $rest = @($parts | Select-Object -Skip ($pi + 1)) -join '\'
+            $r = Get-PccUnsafePathReason $(if ($rest) { $t.TrimEnd('\', '/') + '\' + $rest } else { $t }) ($Depth + 1)
+            if ($r -eq $script:PccNoWalkReason) { return $r }
             if ($r) { return "link $cur -> ${t}: $r" }
+            return $null
+        }
+        # 8.3 短檔名換成完整名稱、subst 磁碟換成實際位置再比對（到這裡 $cur 不是連結，上層也不在 Containers 裡，所以最多只開到 Containers 本身）
+        if ($parts[$pi].Contains('~') -or $parts[$pi] -eq 'Containers') {
+            $long = Get-PccFinalPath $cur
+            if (Test-PccNoWalkPath $long) { return $script:PccNoWalkReason }
+            if ($long) { $cur = [System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($cur), [System.IO.Path]::GetFileName($long)) }
         }
     }
     $null

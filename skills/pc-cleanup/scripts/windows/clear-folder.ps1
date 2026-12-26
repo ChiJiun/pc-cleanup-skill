@@ -12,6 +12,8 @@ param(
 )
 . "$PSScriptRoot\common.ps1"
 $SessionDir = Get-PccSessionDir $SessionDir
+# Windows 容器的資料（見 common.ps1 的 PccNoWalkReason）：開啟之前先擋下
+if (Test-PccNoWalkArg $Path) { throw (Msg "拒絕清理這個位置：$Path（$script:PccNoWalkReason）" "Refusing to clean this location: $Path ($script:PccNoWalkReason)") }
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) { Msg "不存在，略過：$Path" "Not found, skipped: $Path"; return }
 $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason；路徑本身是 junction 時也檢查它指向的位置）

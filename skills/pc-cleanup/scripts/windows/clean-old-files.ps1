@@ -13,6 +13,8 @@ param(
 )
 . "$PSScriptRoot\common.ps1"
 $SessionDir = Get-PccSessionDir $SessionDir
+# Windows 容器的資料（見 common.ps1 的 PccNoWalkReason）：開啟之前先擋下
+if (Test-PccNoWalkArg $Path) { throw (Msg "拒絕清理這個位置：$Path（$script:PccNoWalkReason）" "Refusing to clean this location: $Path ($script:PccNoWalkReason)") }
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw (Msg "找不到資料夾：$Path" "Folder not found: $Path") }
 $root = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\')
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason）；送資源回收筒時允許個人資料夾，因為可以還原
@@ -31,6 +33,7 @@ while ($stack.Count -gt 0) {
     try { $entries = $dir.GetFileSystemInfos() } catch { continue }
     foreach ($e in $entries) {
         if ($dir.FullName.TrimEnd('\') -eq $root -and ($ExcludeTopLevel | Where-Object { $e.Name -like $_ })) { continue }
+        if ($e.Name -eq 'Containers' -and $e -is [System.IO.DirectoryInfo] -and (Test-PccNoWalkDir $e.FullName)) { Msg "略過：$($e.FullName)（$script:PccNoWalkReason）" "Skipped: $($e.FullName) ($script:PccNoWalkReason)"; continue }
         if ($e -is [System.IO.DirectoryInfo]) { if (-not (Test-PccReparsePoint $e)) { $stack.Push($e); $dirList.Add($e) }; continue }
         if ($e.LastWriteTime -lt $cut) { $candidates.Add([System.IO.FileInfo]$e) }
     }
