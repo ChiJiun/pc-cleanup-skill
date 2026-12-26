@@ -181,6 +181,15 @@ jobs:
       - name: 一般執行（FUSE 掛載）
         run: |
           app="$PWD/pkg/pc-cleanup-$VERSION-linux-x64.AppImage"
+          # umask 是 0002 的系統（例如 Ubuntu）用 chmod +x 會得到 775：同群組的人能改，所以不寫進設定，並說明怎麼修
+          chmod 775 "$app"
+          result=$("$app" --cli mcp-config --lang en) && code=0 || code=$?
+          echo "$code $result"
+          [ "$code" = 1 ]
+          grep -q 'chmod go-w' <<< "$result"
+          chmod go-w "$app"
+          "$app" --cli mcp-config --lang en
+          # 文件寫的做法
           chmod 755 "$app"
           xvfb-run -a python3 app/packaging/verify_package.py --version "$VERSION" --app "$app" --command "$app" --gui --screenshots shots --label "appimage-${{ matrix.os }}"
       # 沒有 FUSE 時的執行方式。解壓縮的位置是暫時的，不能寫進 MCP 設定

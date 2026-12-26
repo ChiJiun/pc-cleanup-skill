@@ -225,9 +225,9 @@ pub fn lasting_exe(exe: &Path, zh: bool) -> Result<PathBuf, String> {
     let claimed = std::env::var_os("APPIMAGE").filter(|_| mounted);
     appimage::file(claimed.as_deref(), euid(), Path::new("/proc")).ok_or_else(|| {
         if zh {
-            "這個程式正從 AppImage 執行，但無法確定是哪一個 AppImage 檔案（檔案必須是自己或 root 擁有、別人不能改，而且正以一般方式掛載執行）。為了不寫進錯的路徑，沒有修改設定。請在設定檔自己填入 AppImage 檔案的完整路徑，或改用 .deb 套件。"
+            "這個程式正從 AppImage 執行，但無法確定是哪一個 AppImage 檔案（檔案必須是自己或 root 擁有、別人不能改，而且正以一般方式掛載執行）。為了不寫進錯的路徑，沒有修改設定。如果是別人也能改這個檔案，請執行 chmod go-w <AppImage 檔案> 再試一次；其他情況請在設定檔自己填入 AppImage 檔案的完整路徑，或改用 .deb 套件。"
         } else {
-            "This program is running from an AppImage, but it could not be determined which AppImage file that is (the file must be owned by you or root, not writable by others, and running mounted in the usual way). To avoid saving a wrong path, no settings were changed. Enter the full path of the AppImage file in the settings file yourself, or use the .deb package."
+            "This program is running from an AppImage, but it could not be determined which AppImage file that is (the file must be owned by you or root, not writable by others, and running mounted in the usual way). To avoid saving a wrong path, no settings were changed. If others can write to the file, run chmod go-w <AppImage file> and try again; otherwise enter the full path of the AppImage file in the settings file yourself, or use the .deb package."
         }
         .to_string()
     })
