@@ -153,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     interrupt.install()
     try:
         disable_dataless_download()
-        session = open_session(args.session_dir) if args.session_mode != "none" and args.session_dir else None
+        # 選填的子命令沒給才是 None；給了空字串（例如變數沒有值）要拒絕，不能當成沒給
+        wanted = args.session_mode == "required" or args.session_mode == "optional" and args.session_dir is not None
+        session = open_session(args.session_dir) if wanted else None
         return args.func(args, session)
     except PccError as e:
         print(printable(str(e)), file=sys.stderr)

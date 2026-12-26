@@ -7,6 +7,7 @@ import stat
 import subprocess
 from dataclasses import dataclass
 
+from . import interrupt
 from .fsutil import MountTable
 
 # 關閉各工具的自動下載、更新檢查與紀錄檔
@@ -81,14 +82,20 @@ class Runner:
             return CmdResult(None, reason=why)
         full_env = {**os.environ, **_QUIET_ENV, "PATH": ":".join(self.dirs), **(env or {})}
         full_env.pop("LANGUAGE", None)
+        p = None
         try:
-            p = subprocess.Popen([exe, *argv[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                 cwd="/", env=full_env, start_new_session=True)
-        except OSError as e:
-            return CmdResult(None, reason="not-found" if isinstance(e, FileNotFoundError) else "error", err=str(e))
-        try:
+            try:
+                with interrupt.hold():  # 啟動到記住 p 之間收到中斷就先記著，否則指令會留在背景
+                    p = subprocess.Popen([exe, *argv[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         cwd="/", env=full_env, start_new_session=True)
+            except OSError as e:
+                return CmdResult(None, reason="not-found" if isinstance(e, FileNotFoundError) else "error", err=str(e))
+            if interrupt.hit():
+                raise KeyboardInterrupt
             o, e = p.communicate(timeout=timeout)
         except (subprocess.TimeoutExpired, KeyboardInterrupt) as x:  # 指令在自己的 session 裡，收不到 Ctrl+C
+            if p is None:
+                raise
             try:
                 os.killpg(p.pid, signal.SIGKILL)
             except OSError:

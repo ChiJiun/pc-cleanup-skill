@@ -2,11 +2,31 @@
 
 # pc-cleanup-skill
 
-給 Claude Code 使用的 Windows 電腦清理與健康檢查 skill。它會先完整掃描、分級列出建議，**每一個會改動電腦的步驟都先徵求你的確認**，所有動作都有紀錄可以溯源、可以還原，最後產生一份 HTML 總整報告。
+給 Claude Code 使用的電腦清理與健康檢查 skill，支援 Windows、macOS 與 Linux。它會先完整掃描、分級列出建議，**每一個會改動電腦的步驟都先徵求你的確認**，所有動作都有紀錄可以溯源，最後產生一份 HTML 總整報告。移到資源回收筒或垃圾桶的項目與整理過的檔案可以還原；永久刪除的項目（例如清掉的快取）不能還原。
 
 文件與腳本輸出都支援繁體中文與英文（見下方「語言」）。
 
+## 支援的系統
+
+| | Windows 10／11 | macOS | Linux |
+|---|---|---|---|
+| 腳本 | PowerShell | Python 3.9 以上 | Python 3.9 以上 |
+| 磁碟、記憶體、自動啟動項目、大型檔案掃描 | 有 | 有 | 有 |
+| 快取、暫存、Docker | 有 | 有 | 有 |
+| 系統層項目（只列出，附官方做法） | Windows.old、還原點、WinSxS 等 | Time Machine 快照、模擬器、備份等 | 套件快取、系統日誌、snap、Flatpak、舊核心等 |
+| 開發產物、AI 工具工作區、大型映像 | 有 | 有 | 有 |
+| 健康檢查與 HTML 報告 | 有 | 有 | 有 |
+| 永久刪除快取 | 有 | 只限查證過的快取名單 | 只限查證過的快取名單 |
+| 移到資源回收筒／垃圾桶 | 舊檔、檔案整理時移除的檔案 | 快取、開發產物、個別檔案 | 快取、開發產物、個別檔案 |
+| 檔案整理 | 有 | 還沒有 | 還沒有 |
+| 已安裝程式、通則掃描、git 專案清單 | 有 | 還沒有 | 還沒有 |
+| 桌面版、MCP server、命令列程式 | 有 | 還沒有 | 還沒有 |
+
+macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**。Linux 版在 Ubuntu 測過（GitHub 的虛擬機與 WSL）。不支援伺服器。
+
 ## 功能
+
+這張表說明的是 Windows 版。macOS 與 Linux 請看上面的表格與 [macOS 與 Linux 指南](skills/pc-cleanup/references/zh-TW/unix-guide.md)。
 
 | 階段 | 內容 |
 |---|---|
@@ -24,7 +44,7 @@
 - 可選的 AI 助理：Claude、ChatGPT、Gemini、Grok、Ollama、LM Studio。
 - MCP server 模式（`pc-cleanup.exe --mcp`）。
 
-任何改動仍然要經過 Windows 確認視窗。git 專案掃描與通則掃描目前還沒有放進桌面版的畫面，可以透過 skill、腳本，或讓 agent 經 MCP／命令列呼叫（`scan_git_projects`、`scan_app_data`）使用。建置好的版本會以 GitHub Release 草稿發佈。
+桌面版目前仍只支援 Windows。任何改動仍然要經過 Windows 確認視窗。git 專案掃描與通則掃描目前還沒有放進桌面版的畫面，可以透過 skill、腳本，或讓 agent 經 MCP／命令列呼叫（`scan_git_projects`、`scan_app_data`）使用。建置好的版本會以 GitHub Release 草稿發佈。
 
 ## 安裝
 
@@ -37,7 +57,7 @@
 
 **方法二：手動複製**
 
-把 `skills/pc-cleanup` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`。
+把 `skills/pc-cleanup` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（Windows）或 `~/.claude/skills/`（macOS、Linux）。
 
 ### 從 windows-pc-cleanup 升級
 
@@ -50,7 +70,8 @@ claude plugin marketplace add ChiJiun/pc-cleanup-skill
 claude plugin install pc-cleanup@pc-cleanup-skill
 ```
 
-- 第一個指令如果說 plugin 沒有安裝，直接執行第二個：移除舊 marketplace 時會一併移除從它安裝的 plugin。當初安裝在專案範圍的話，第一個指令要加 `--scope project`。
+- 第一個指令如果說 plugin 沒有安裝，直接執行第二個：移除舊 marketplace 時會一併移除從它安裝的 plugin。當初安裝在專案範圍（project 或 local）的話，第一個和最後一個指令都要加 `--scope project`（或 `--scope local`），並在那個專案裡執行；最後一個指令沒加的話，會安裝給所有專案使用。
+- 如果指令說找不到 marketplace，先執行 `claude plugin marketplace list`，用它列出的名稱。
 - 完成後重新啟動 Claude Code，或在已經開著的工作階段執行 `/reload-plugins`。
 - 手動複製的話，刪除 `%USERPROFILE%\.claude\skills\windows-pc-cleanup`，改複製 `skills/pc-cleanup`。兩個資料夾都在時，兩個 skill 都會載入。
 - `%USERPROFILE%\PCCleanup` 裡的工作階段資料夾與紀錄會保留，仍可使用。桌面版不受影響：程式名稱、設定與 MCP server 名稱 `windows-pc-cleanup` 都沒有改，不用重新連結。
@@ -65,11 +86,13 @@ claude plugin install pc-cleanup@pc-cleanup-skill
 
 在 Claude Code 中直接說，例如：
 
-- 「幫我清理電腦，釋放磁碟空間，動工前先跟我確認」
+- 「幫我清理電腦（或 Mac），釋放磁碟空間，動工前先跟我確認」
 - 「整理我的下載資料夾」
 - 「檢查電腦健康，看工作管理員有沒有異常」
 
-也可以單獨執行腳本（都在 `skills/pc-cleanup/scripts/windows/`）：
+也可以在 `skills/pc-cleanup` 資料夾裡單獨執行腳本。
+
+Windows（都在 `scripts/windows/`）：
 
 ```powershell
 $S = powershell -ExecutionPolicy Bypass -File scripts\windows\new-session.ps1 -Lang zh-TW
@@ -84,23 +107,38 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\health-check.ps1 -Sessi
 powershell -ExecutionPolicy Bypass -File scripts\windows\build-report.ps1 -SessionDir $S
 ```
 
-會改動檔案的腳本（`clean-old-files.ps1`、`clear-folder.ps1`、`organize-apply.ps1`、`organize-undo.ps1`）**不加 `-Apply` 只會試跑**。沒有任何腳本會刪除整個 git 專案。
+會改動檔案的腳本（`clean-old-files.ps1`、`clear-folder.ps1`、`organize-apply.ps1`、`organize-undo.ps1`）**不加 `-Apply` 只會試跑**。沒有任何 Windows 腳本會刪除整個 git 專案。
+
+macOS、Linux：
+
+```bash
+S="$(python3 scripts/unix/pc_cleanup.py new-session --lang zh-TW)"
+python3 scripts/unix/pc_cleanup.py scan-overview --session-dir "$S"
+python3 scripts/unix/pc_cleanup.py scan-cleanup-targets --session-dir "$S"
+python3 scripts/unix/pc_cleanup.py scan-large-items --session-dir "$S"
+python3 scripts/unix/pc_cleanup.py scan-dev-artifacts --session-dir "$S"   # 不執行 git
+python3 scripts/unix/pc_cleanup.py scan-system-items --session-dir "$S"    # 不執行 sudo
+python3 scripts/unix/pc_cleanup.py health-check --session-dir "$S"
+python3 scripts/unix/pc_cleanup.py build-report --session-dir "$S"
+```
+
+`clear-folder`、`clean-old-files`、`trash` **不加 `--apply` 只會試跑**。前兩個是永久刪除，`trash` 可以還原。git 專案的根目錄一律拒絕；裡面有 git 專案的資料夾，不加 `--allow-git-repos` 也會拒絕。選項用 `python3 scripts/unix/pc_cleanup.py <子命令> --help` 查看。
 
 ## 語言
 
 - Claude 會用你的語言回答，並在建立工作階段時對 `new-session.ps1` 傳入對應的 `-Lang`；之後同一個工作階段的腳本會自動沿用。
-- 所有腳本都接受 `-Lang zh-TW` 或 `-Lang en`，控制腳本輸出訊息與 HTML 報告的語言。沒有指定時，依序採用：
+- 所有腳本都接受 `-Lang zh-TW` 或 `-Lang en`（macOS、Linux 是 `--lang`），控制腳本輸出訊息與 HTML 報告的語言。沒有指定時，依序採用：
   1. 環境變數 `PCC_LANG`（例如 `$env:PCC_LANG = 'en'`）
   2. 工作階段 `baseline.json` 裡記錄的語言（由 `new-session.ps1 -Lang` 寫入）
   3. 系統介面語言（`zh*` 用 `zh-TW`，其他用 `en`）
-- 檔案整理規則有兩份：`assets/organize-rules.default.json`（中文資料夾名稱，例如「文件」「圖片」）和 `assets/organize-rules.en.json`（英文資料夾名稱，例如 Documents、Images）。沒有用 `-RulesFile` 指定時依語言自動選擇。
+- 檔案整理規則（Windows）有兩份：`assets/organize-rules.default.json`（中文資料夾名稱，例如「文件」「圖片」）和 `assets/organize-rules.en.json`（英文資料夾名稱，例如 Documents、Images）。沒有用 `-RulesFile` 指定時依語言自動選擇。
 - skill 本身以英文的 `SKILL.md` 為主，繁中對照版是 [SKILL.zh-TW.md](skills/pc-cleanup/SKILL.zh-TW.md)；參考文件的繁中版在 [`references/zh-TW/`](skills/pc-cleanup/references/zh-TW/)。
 
 ## 溯源與還原
 
-- 每個工作階段的資料都在 `%USERPROFILE%\PCCleanup\<時間>\`。
+- 每個工作階段的資料都在 `%USERPROFILE%\PCCleanup\<時間>\`（Windows）或 `~/PCCleanup/<時間>/`（macOS、Linux）。
 - `actions.jsonl`：每個動作一行，記錄時間、指令、對象、實測釋放量、結果、還原方式。
-- `clean-old-files-*.log`、`organize-plan-*.csv`、`organize-log-*.csv`：逐檔明細。
+- `clean-old-files-*.log`、`organize-plan-*.csv`、`organize-log-*.csv`：逐檔明細。（檔案整理只有 Windows 有。）
 - 檔案整理另外在整理目標底下留一份紀錄資料夾（含 `organize-undo.ps1`；資料夾名稱由規則檔的 `logFolder` 決定，中文規則為 `_整理紀錄`，英文規則為 `_organize-logs`），工作階段資料夾被刪也能還原。
 - 整理紀錄 CSV 中送進資源回收筒的項目，`Final` 欄標記為語言無關的 `(RecycleBin)`；`organize-undo.ps1` 仍可讀取舊版紀錄的 `(資源回收筒)` 標記。
 - `report.html` 列出所有紀錄檔的 SHA256，可以用來確認紀錄沒有被改過。
@@ -109,9 +147,9 @@ powershell -ExecutionPolicy Bypass -File scripts\windows\build-report.ps1 -Sessi
 
 ## 需求
 
-- Windows 10 / 11
-- Windows PowerShell 5.1 或 PowerShell 7
-- 大部分功能不需要系統管理員權限
+- Windows 10 / 11，搭配 Windows PowerShell 5.1 或 PowerShell 7
+- macOS 或 Linux，搭配 Python 3.9 以上；不必安裝任何套件。Mac 上沒有 Python 時，請自己先安裝 Xcode 命令列工具（`xcode-select --install`）或到 [python.org](https://www.python.org/downloads/) 下載 Python；skill 不會替你安裝
+- 大部分功能不需要系統管理員權限，skill 也不會使用 `sudo`
 
 ## 開發
 
@@ -122,6 +160,8 @@ powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1
 測試只在暫存資料夾中進行，不會動到你的檔案。腳本必須存成 **UTF-8 with BOM**（測試會檢查）。測試也會檢查 skill、外掛與桌面版的版本號一致（`common.ps1`、`.claude-plugin/plugin.json`、`app/package.json`、`app/src-tauri/tauri.conf.json`、`app/src-tauri/Cargo.toml`），改版時要一起改。
 
 桌面版前端另有單元測試：`cd app && pnpm test`。
+
+macOS 與 Linux 腳本：`python3 -m unittest discover -s tests/unix -t tests/unix`。測試使用暫存的家目錄。
 
 ## 參考
 

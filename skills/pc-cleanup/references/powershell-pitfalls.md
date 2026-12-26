@@ -1,6 +1,8 @@
 English | [繁體中文](zh-TW/powershell-pitfalls.md)
 
-# PowerShell Pitfalls
+# PowerShell Pitfalls (Windows)
+
+> Applies to **Windows only**.
 
 Problems we have actually hit that can make cleanup go wrong or produce misleading results:
 

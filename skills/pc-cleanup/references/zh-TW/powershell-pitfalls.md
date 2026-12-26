@@ -1,6 +1,8 @@
 [English](../powershell-pitfalls.md) | 繁體中文
 
-# PowerShell 陷阱
+# PowerShell 陷阱（Windows）
+
+> **只適用 Windows**。
 
 實際踩過、會讓清理出錯或誤判的地方：
 

@@ -15,7 +15,7 @@ import shlex
 from urllib.parse import quote_from_bytes
 
 from . import interrupt
-from .common import IS_MAC, PccError, env_path, fmt_size, home_dir, log_action, out, text_safe
+from .common import IS_MAC, PccError, env_path, fmt_size, home_dir, log_action, out, require_log, text_safe
 from .delete import EXIT_OK, EXIT_PARTIAL, EXIT_RUNNING, busy, known_procs, require_not_root, split_names
 from .fsutil import DIR_FLAGS, MountTable, ResolveError, measure, resolve_local
 from .guard import TRASH, Guard, Target
@@ -187,6 +187,8 @@ def _undo_hint(original: str, trashed: str) -> str:
 
 def trash(args, session: str) -> int:
     require_not_root()
+    if args.apply:
+        require_log(session)
     mounts = MountTable.load()
     runner, guard = Runner(mounts), Guard(mounts, session)
     names = split_names(args.process_names)
@@ -216,11 +218,16 @@ def trash(args, session: str) -> int:
             out(msg(f"有 {stats.errors} 個項目讀不到，不在數字裡。", f"{stats.errors} items could not be read and are not counted."))
         for n in target.notes:
             out(msg("注意：", "Note: ") + n)
-        using = busy(runner, names + [n for n in known_procs(target.path) if n not in names], target.path)
-        if using:
-            text = ", ".join(using)
-            out(msg(f"略過：{text} 正在執行或正在使用這個項目，請先關閉。", f"Skipped: {text} is running or using this item. Close it first."))
-            record("skipped", target.path, note=msg(f"程式執行中：{text}", f"App running: {text}"))
+        procs = names + [n for n in known_procs(target.path) if n not in names]
+
+        def in_use() -> bool:
+            text = ", ".join(busy(runner, procs, target.path))
+            if text:
+                record("skipped", target.path, note=msg(f"程式執行中：{text}", f"App running: {text}"))
+                out(msg(f"略過：{text} 正在執行或正在使用這個項目，請先關閉。", f"Skipped: {text} is running or using this item. Close it first."))
+            return bool(text)
+
+        if in_use():
             code = max(code, EXIT_RUNNING)
             continue
         if not args.apply:
@@ -234,8 +241,8 @@ def trash(args, session: str) -> int:
                 raise TrashError(msg("收到中斷，沒有移動", "Interrupted; not moved"))
 
         def kept(e: Exception) -> None:
+            record("failed", target.path, note=str(e))  # 先寫紀錄再印：終端機已經關掉時，印的時候會出錯
             out(msg(f"沒有移動，原檔保留：{e}", f"Not moved, the original is kept: {e}"))
-            record("failed", target.path, note=str(e))
 
         try:  # 可能要檢查很久，所以不放在 hold 裡：收到中斷要立刻停
             again = guard.check(raw, TRASH, args.allow_git_repos)
@@ -245,12 +252,15 @@ def trash(args, session: str) -> int:
             kept(e)
             code = max(code, EXIT_PARTIAL)
             continue
+        if in_use():  # 上面的位置檢查可能花上一分鐘，這段時間程式可能又打開了
+            code = max(code, EXIT_RUNNING)
+            continue
         with interrupt.hold():
             try:
                 where = move_to_trash(again, mounts, pending)
             except Stranded as e:
-                out(str(e))
                 record("partial", target.path, reversible="recycle-bin", note=str(e))
+                out(str(e))
                 code = max(code, EXIT_PARTIAL)
                 continue
             except (TrashError, PccError) as e:

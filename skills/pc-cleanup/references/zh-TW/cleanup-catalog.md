@@ -1,6 +1,8 @@
 [English](../cleanup-catalog.md) | 繁體中文
 
-# 清理位置目錄
+# 清理位置目錄（Windows）
+
+> **只適用 Windows**。macOS 與 Linux 請看 [unix-guide.md](unix-guide.md) 的「清理位置」。
 
 風險等級：**A** = 快取／暫存，刪除後會自動重建；**B** = 需要使用者判斷；**C** = 需要系統管理員或只能使用者自己做。
 
@@ -21,7 +23,7 @@
 | pnpm store（`pnpm store path`） | A | `pnpm store prune` | 只移除沒有專案參照的套件 |
 | 新版 Teams 快取 `Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams` | A | 關閉 Teams 後 `clear-folder.ps1` | 微軟官方建議的重設方式；可能需要重新登入 |
 | VS Code `Cache`、`CachedData` | A | 關閉 VS Code 後清 | `workspaceStorage` 存有工作區狀態，不建議清 |
-| Hugging Face `~/.cache/huggingface` | A | `clear-folder.ps1` | 之後用到模型會重新下載，可能很大 |
+| Hugging Face `~/.cache/huggingface/hub` | B | 單獨確認後，只對 `hub` 用 `clear-folder.ps1` | 模型要重新下載，可能很大。**不要清整個 `huggingface` 資料夾**：裡面還有登入 token（[Hugging Face 官方說明](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables)） |
 | conda `pkgs` | A | `conda clean --all -y` | **套件常以硬連結與環境共用**，資料夾大小會高估實際釋放量；以前後磁碟空間實測為準 |
 | conda 舊環境 | B | `conda env remove -n <名稱>` | 列出各環境大小與最後修改日期讓使用者選。**永久刪除，要單獨確認**；建議先 `conda env export -n <名稱> > <名稱>.yml` 留下重建用的清單 |
 | npm / pip / uv / pnpm / yarn 快取 | A | 官方指令（見 [SKILL.zh-TW.md](../../SKILL.zh-TW.md)） | `scan-cleanup-targets.ps1` 會用各工具自己的指令查實際位置（`npm config get cache`、`pip cache dir`、`uv cache dir`、`pnpm store path`、`yarn cache dir`），可能被設定到其他磁碟；指令不存在或失敗時顯示預設位置 |
