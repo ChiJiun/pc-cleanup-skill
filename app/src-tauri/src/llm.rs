@@ -1,7 +1,8 @@
 //! AI 模型轉接：Anthropic 走原生 Messages API；OpenAI、Gemini、Grok、Ollama、LM Studio 與自訂端點走 OpenAI 相容的 Chat Completions。
 //! 送到雲端前（redact 開啟時）會把使用者資料夾路徑、使用者名稱、電腦名稱與電子郵件地址遮蔽掉；
-//! 工具執行時再把參數中的 %USERPROFILE%、<user>、<computer> 換回真實值（見 tools::expand）。
+//! 工具執行時再把參數中的 %USERPROFILE%（Linux／macOS 是 ~）、<user>、<computer> 換回真實值（見 tools::expand）。
 
+use crate::platform;
 use crate::settings::Settings;
 use crate::tools;
 use regex::Regex;
@@ -119,7 +120,6 @@ struct Name {
 }
 
 pub struct Redactor {
-    profile: Regex,
     /// 所有名稱合成一個 alternation，只用來快速找到候選位置；真正的判斷在 match_at
     any: Option<Regex>,
     /// 由長到短：電腦名稱常包含使用者名稱（例如 ALICE-PC7X 與 alice），要先試長的
@@ -178,13 +178,11 @@ impl Redactor {
 
     pub fn new() -> Self {
         let home = dirs::home_dir().and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()));
-        Self::with(std::env::var("USERNAME").ok().into_iter().chain(home).collect(), std::env::var("COMPUTERNAME").ok())
+        Self::with(platform::login_name().into_iter().chain(home).collect(), platform::computer_name())
     }
 
     /// users：登入名稱與使用者資料夾名稱（兩者可能不同）；太短的不處理（見 long_enough）
     fn with(users: Vec<String>, computer: Option<String>) -> Self {
-        // 任何磁碟上的 X:\Users\<名稱>（含 JSON 跳脫的 \\ 與 /）
-        let profile = Regex::new(r#"(?i)\b[A-Z]:(\\\\|\\|/)Users(\\\\|\\|/)[^\\/"\r\n\t<>|]+"#).expect("valid regex");
         // 名稱後面接著的電子郵件其餘部分（Microsoft 帳號的 USERNAME 只是電子郵件的前 5 個字）
         let email_tail = Regex::new(r"(?i)^[a-z0-9._%+-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}").expect("valid regex");
         let mut texts: Vec<(String, Kind)> = Vec::new();
@@ -218,11 +216,11 @@ impl Redactor {
         } else {
             Regex::new(&format!("(?i){}", texts.iter().map(|(n, _)| regex::escape(n)).collect::<Vec<_>>().join("|"))).ok()
         };
-        Redactor { profile, any, names, email_tail, users, computer }
+        Redactor { any, names, email_tail, users, computer }
     }
 
     pub fn apply(&self, s: &str) -> String {
-        let replaced = self.profile.replace_all(s, "%USERPROFILE%");
+        let replaced = platform::mask_home_paths(s);
         let s: &str = &replaced;
         let Some(any) = &self.any else { return s.to_string() };
         // 只掃一次：已換上的 <user>／<computer> 不會再被其他名稱比對到
@@ -272,7 +270,8 @@ impl Redactor {
     }
 
     /// 把工具參數中的 <user>／<computer>（不分大小寫）換回真實名稱。
-    /// Windows 檔名不能含 < 與 >，所以真實路徑裡不會出現這兩個代稱，沒開遮蔽時換也不會誤傷。
+    /// Windows 檔名不能含 < 與 >，所以真實路徑裡不會出現這兩個代稱，沒開遮蔽時換也不會誤傷
+    ///（Linux／macOS 可以含，但檔名剛好是這兩個代稱時只會找不到路徑，不會動到別的檔案：清理工具只接受掃描清單裡的路徑）。
     /// 使用者名稱可能有兩個（登入名稱與使用者資料夾名稱不同），依序試，優先回傳實際存在的路徑。
     /// 是否存在只對本機磁碟區上、路徑中沒有連結的候選查（tools::local_path_exists）：這時路徑參數還沒經過檢查，
     /// UNC、網路磁碟機或經由連結的路徑如果在這裡開啟，可能經 SMB 連到外部主機。
@@ -299,30 +298,6 @@ fn redact_value(r: &Redactor, v: &Value) -> Value {
         Value::Object(o) => Value::Object(o.iter().map(|(k, x)| (k.clone(), redact_value(r, x))).collect()),
         other => other.clone(),
     }
-}
-
-// ---- 系統提示 ----
-
-fn system_prompt(lang: &str) -> String {
-    let zh = r#"你是 Windows PC Cleanup 桌面程式裡的助理，幫使用者掃描電腦、清理不必要的檔案、整理資料夾，並檢查軟硬體健康。
-規則：
-1. 先看、後問、再動。先用唯讀工具掃描，向使用者說明發現與建議（大小、風險、可不可以還原），使用者同意後才執行。
-2. 會改動電腦的工具一律先試跑（apply=false），把結果摘要給使用者看；使用者同意後才用 apply=true。apply=true 會跳出 Windows 確認視窗，使用者按「確定」才會真的執行；如果使用者取消，就尊重決定，不要重試或換方式繞過。
-3. clear_folder 與 clean_old_files 只能處理 scan_cleanup_targets 列出、且 Action 相符的項目；其他項目（例如套件快取、Windows Update 快取、大型檔案、開機啟動、scan_system_items 列出的系統層 C 類項目、scan_installed_apps 列出的程式、scan_dev_artifacts 列出的開發產物與 AI 工作區、scan_git_projects 列出的 git 專案與專案產物、scan_app_data 列出的快取、舊版本與大型資料夾）只提供建議與官方做法，請使用者自己處理。
-4. 不要打開、讀取或要求查看個人敏感檔案（證件、密碼、金融、復原碼等）；看到這類檔名只提醒使用者自行處理。
-5. 不要建議結束使用者正在使用的程式；若有異常程序，說明原因並讓使用者決定。
-6. 使用者決定略過或待決定的項目，用 log_action 記下來；最後用 build_report 產生報告。
-7. 用繁體中文（台灣用語）回答，簡潔、條列，數字要附單位。路徑中的 %USERPROFILE% 是使用者資料夾的代稱，<user>、<computer> 是遮蔽後的使用者名稱與電腦名稱，都可以直接用在工具參數裡；<email> 是遮蔽後的電子郵件地址，無法還原，不要用在工具參數中。"#;
-    let en = r#"You are the assistant inside the Windows PC Cleanup desktop app. You help the user scan the PC, clean up unnecessary files, organize folders, and check hardware/software health.
-Rules:
-1. Look, then ask, then act. Scan with read-only tools first, explain findings and recommendations (size, risk, whether it can be undone), and act only after the user agrees.
-2. Tools that change the computer always run as a dry run first (apply=false); summarize the result for the user, and use apply=true only after they agree. apply=true shows a Windows confirmation dialog and runs only if the user clicks OK. If the user cancels, respect it: do not retry or work around it.
-3. clear_folder and clean_old_files can only act on items listed by scan_cleanup_targets with a matching Action. For anything else (package caches, Windows Update cache, large files, startup items, category C system items from scan_system_items, programs from scan_installed_apps, build artifacts and AI workspaces from scan_dev_artifacts, git repositories and project artifacts from scan_git_projects, caches, old versions and large folders from scan_app_data) give advice and the official method, and let the user do it.
-4. Do not open, read, or ask to see personal sensitive files (IDs, passwords, financial documents, recovery codes). If you see such file names, only remind the user to handle them.
-5. Do not suggest ending programs the user is using. If a process looks abnormal, explain why and let the user decide.
-6. Record items the user skips or leaves pending with log_action; finish with build_report.
-7. Reply in English, concise, with bullet points and units on numbers. %USERPROFILE% in paths stands for the user's folder, and <user> and <computer> stand for the redacted user name and computer name; all of them can be used directly in tool arguments. <email> is a redacted email address that cannot be restored; do not use it in tool arguments."#;
-    if lang == "en" { en.into() } else { zh.into() }
 }
 
 // ---- 對話 ----
@@ -353,7 +328,7 @@ pub async fn chat(s: &Settings, key: Option<String>, messages: Vec<ChatMessage>)
 }
 
 async fn chat_openai(ep: &Endpoint, lang: &str, specs: &[tools::ToolSpec], messages: &[ChatMessage], zh: bool) -> Result<ChatMessage, String> {
-    let mut msgs = vec![json!({ "role": "system", "content": system_prompt(lang) })];
+    let mut msgs = vec![json!({ "role": "system", "content": tools::system_prompt(lang) })];
     for m in messages {
         match m.role.as_str() {
             "assistant" => {
@@ -439,7 +414,7 @@ async fn chat_anthropic(ep: &Endpoint, lang: &str, specs: &[tools::ToolSpec], me
         }
     }
     let tools: Vec<Value> = specs.iter().map(|t| json!({ "name": t.name, "description": t.description(lang), "input_schema": t.schema })).collect();
-    let body = json!({ "model": ep.model, "max_tokens": 4096, "system": system_prompt(lang), "messages": msgs, "tools": tools });
+    let body = json!({ "model": ep.model, "max_tokens": 4096, "system": tools::system_prompt(lang), "messages": msgs, "tools": tools });
     let resp = client()?
         .post(format!("{}/v1/messages", ep.base))
         .header("x-api-key", ep.key.clone().unwrap_or_default())
@@ -504,6 +479,7 @@ pub async fn list_models(s: &Settings, key: Option<String>) -> Result<Vec<String
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn redacts_profile_paths_in_any_form() {
         let r = Redactor::new();
@@ -597,6 +573,7 @@ mod tests {
         assert!(USER_MARK.is_match("<USER>") && COMPUTER_MARK.is_match("<Computer>") && !USER_MARK.is_match("<users>"));
     }
 
+    #[cfg(windows)]
     #[test]
     fn restore_placeholders_for_tool_arguments() {
         let r = Redactor::with(vec!["alice".into()], Some("ALICE-PC7X".into()));
@@ -620,12 +597,27 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn home_and_names_are_redacted_and_restored() {
+        let r = Redactor::with(vec!["alice".into(), "bob".into()], Some("alice-pc".into()));
+        assert_eq!(r.apply("alice@alice-pc:/data/alice/x"), "<user>@<computer>:/data/<user>/x");
+        let tmp = std::env::temp_dir().join(format!("pcc-restore-{}", std::process::id()));
+        std::fs::create_dir_all(tmp.join("bob")).unwrap();
+        let got = r.restore(&format!("{}/<user>", tmp.display()));
+        std::fs::remove_dir(tmp.join("bob")).unwrap();
+        std::fs::remove_dir(&tmp).unwrap();
+        assert_eq!(got, format!("{}/bob", tmp.display()));
+        assert_eq!(r.restore("/nope/<user>"), "/nope/alice");
+    }
+
     #[test]
     fn generic_user_names_only_after_separator() {
         let r = Redactor::with(vec!["USER".into()], None);
         assert_eq!(r.apply(r"Author: PC\USER"), r"Author: PC\<user>");
         assert_eq!(r.apply(r#"{"a":"PC\\User"}"#), r#"{"a":"PC\\<user>"}"#);
         assert_eq!(r.apply("User Temp folder"), "User Temp folder");
+        #[cfg(windows)]
         assert_eq!(r.apply(r"C:\Users\USER\Downloads"), r"%USERPROFILE%\Downloads");
     }
 

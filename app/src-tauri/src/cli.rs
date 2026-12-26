@@ -9,12 +9,14 @@
 //! ```
 //!
 //! - 和 MCP、桌面版共用 tools::specs() 與 tools::run_tool()，新增的工具自動可用。
-//! - 會改動電腦的動作（apply=true）一樣跳 Windows 確認視窗，沒有任何旗標可以略過。
+//! - 會改動電腦的動作（apply=true）一樣跳原生確認視窗，沒有任何旗標可以略過。
+//! - Linux／macOS 的檔名沒有 .exe，兩個入口的行為相同。
 //! - 每次執行是獨立的程序：需要沿用同一個工作階段（例如先 scan_cleanup_targets 再 clear_folder）時，
 //!   用 --session 指定前一次輸出的 sessionDir。
-//! - 結束代碼：0 成功；1 工具執行失敗；2 參數錯誤；3 使用者在確認視窗按了取消。
+//! - 結束代碼：0 成功；1 工具執行失敗；2 參數錯誤；3 使用者在確認視窗按了取消（Linux／macOS 還包括視窗開不起來或逾時，見 outcome）。
 
 use crate::confirm::Origin;
+use crate::platform::{self, CLI_EXE, JSON_FILE_RULE, json_file_ok};
 use crate::tools::{self, Core};
 use serde_json::{Map, Value, json};
 use std::io::{Read, Write};
@@ -25,7 +27,9 @@ pub const EXIT_FAILED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_CANCELLED: i32 = 3;
 
-const USAGE: &str = "usage: pc-cleanup-cli.exe list-tools | pc-cleanup-cli.exe <tool> [--json '<object>' | --json - | --json-file <path>] [--arg key=value ...] [--session <dir>|latest] [--lang en|zh-TW]";
+fn usage() -> String {
+    format!("usage: {CLI_EXE} list-tools | {CLI_EXE} <tool> [--json '<object>' | --json - | --json-file <path>] [--arg key=value ...] [--session <dir>|latest] [--lang en|zh-TW]")
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Parsed {
@@ -90,7 +94,7 @@ pub(crate) fn build_args(p: &Parsed, stdin: &mut dyn Read) -> Result<Value, Stri
         (Some(j), _) => Some(j.clone()),
         // 開啟前先確認：相對路徑以目前資料夾補成完整路徑後，必須在本機磁碟區上、存在、路徑上沒有連結
         // （UNC、\\?\、網路磁碟機、經由連結的路徑可能經 SMB 連到外部主機，一律不開啟）
-        (None, Some(f)) if !json_file_ok(f) => return Err(format!("--json-file must be an existing file on a local drive, not UNC, \\\\?\\ forms, a network drive or a path through a link: {}", f.display())),
+        (None, Some(f)) if !json_file_ok(f) => return Err(format!("{JSON_FILE_RULE}: {}", f.display())),
         (None, Some(f)) => Some(std::fs::read_to_string(f).map_err(|e| format!("cannot read {}: {e}", f.display()))?),
         (None, None) => None,
     };
@@ -109,42 +113,16 @@ pub(crate) fn build_args(p: &Parsed, stdin: &mut dyn Read) -> Result<Value, Stri
     Ok(Value::Object(obj))
 }
 
-/// UNC（\\主機、//主機）、\\?\、\\.\、\??\ 開頭的路徑。只看字串
-fn is_unc_like(s: &str) -> bool {
-    let t = s.trim_start().replace('/', "\\");
-    t.starts_with("\\\\") || t.starts_with("\\??\\")
-}
-
-/// --json-file：UNC 類的形式直接拒絕；其他以目前資料夾補成完整路徑後交給 tools::local_path_exists
-/// （本機磁碟區、逐段不跟進連結）。目前資料夾本身是 UNC 時，相對路徑也會被拒
-fn json_file_ok(f: &Path) -> bool {
-    let s = f.to_string_lossy();
-    if is_unc_like(&s) {
-        return false;
-    }
-    let full = if tools::is_drive_abs(&s) {
-        s.replace('/', "\\")
-    } else if s.starts_with(['\\', '/']) || s.get(1..2) == Some(":") {
-        return false; // \x（目前磁碟的根目錄）與 C:x（磁碟代號後接相對路徑）不接受，避免依賴各磁碟的目前資料夾
-    } else {
-        match std::env::current_dir() {
-            Ok(d) => d.join(s.replace('/', "\\").as_str()).to_string_lossy().into_owned(),
-            Err(_) => return false,
-        }
-    };
-    tools::local_path_exists(&full)
-}
-
 /// --session：只接受工作階段根資料夾底下、已有 baseline.json 的資料夾；latest 代表最新的一個
 pub(crate) fn resolve_session(spec: &str, root: &Path) -> Result<PathBuf, String> {
-    // 指定路徑時，先只用字串確認是磁碟路徑、在工作階段根資料夾底下，才開啟（UNC 等外部路徑不會被存取）
+    // 指定路徑時，先只用字串確認是完整路徑、在工作階段根資料夾底下，才開啟（UNC 等外部路徑不會被存取）
     if !spec.eq_ignore_ascii_case("latest") {
         let croot0 = tools::canonical(root);
         let mut dirs: Vec<&Path> = vec![root];
         if let Some(c) = &croot0 {
             dirs.push(c);
         }
-        if !tools::is_drive_abs(spec) || !tools::string_inside_any(spec, &dirs, false) {
+        if !tools::is_abs_path(spec) || !tools::string_inside_any(spec, &dirs, false) {
             return Err(format!("not a session folder inside {}: {spec}", root.display()));
         }
     }
@@ -179,7 +157,7 @@ fn list_tools(core: &Core) -> Value {
 }
 
 fn usage_error(e: &str) -> (Value, i32) {
-    (json!({ "ok": false, "error": e, "usage": USAGE }), EXIT_USAGE)
+    (json!({ "ok": false, "error": e, "usage": usage() }), EXIT_USAGE)
 }
 
 /// 執行 CLI，回傳要輸出的 JSON 與結束代碼（方便測試，不直接碰 stdout）
@@ -190,7 +168,7 @@ pub(crate) fn execute(core: &Core, argv: &[String], stdin: &mut dyn Read) -> (Va
     };
     match p.command.as_str() {
         "list-tools" => return (list_tools(core), EXIT_OK),
-        "help" | "--help" => return (json!({ "ok": true, "usage": USAGE }), EXIT_OK),
+        "help" | "--help" => return (json!({ "ok": true, "usage": usage() }), EXIT_OK),
         _ => {}
     }
     let name = p.command.as_str();
@@ -210,6 +188,7 @@ pub(crate) fn execute(core: &Core, argv: &[String], stdin: &mut dyn Read) -> (Va
             Err(e) => return usage_error(&e),
         }
     }
+    platform::leave_interrupts_to_the_script();
     let r = tools::run_tool(core, name, &args, &Origin::Cli);
     let session = core.session.lock().ok().and_then(|s| s.clone());
     match r {
@@ -221,22 +200,13 @@ pub(crate) fn execute(core: &Core, argv: &[String], stdin: &mut dyn Read) -> (Va
             } else {
                 EXIT_FAILED
             };
-            (json!({ "ok": r.ok, "tool": name, "cancelled": r.cancelled, "exitCode": r.exit_code, "errorLines": r.error_lines, "output": r.output, "data": r.data, "sessionDir": session }), code)
+            let mut out = json!({ "ok": r.ok, "tool": name, "cancelled": r.cancelled, "exitCode": r.exit_code, "errorLines": r.error_lines, "output": r.output, "data": r.data, "sessionDir": session });
+            if let Some(o) = r.outcome {
+                out["outcome"] = o.into();
+            }
+            (out, code)
         }
         Err(e) => (json!({ "ok": false, "tool": name, "cancelled": false, "error": e, "sessionDir": session }), EXIT_FAILED),
-    }
-}
-
-/// release 版是 Windows 視窗程式（沒有主控台）：從終端機直接執行、沒有導向 stdout 時，附加到上層的主控台才看得到輸出。
-/// 被 agent 以管線呼叫時 stdout 已經是管線，不做任何事。
-fn attach_parent_console() {
-    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE};
-    // SAFETY：只查詢與附加主控台，沒有傳入指標
-    unsafe {
-        let h = GetStdHandle(STD_OUTPUT_HANDLE);
-        if h.is_null() || h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
-            AttachConsole(ATTACH_PARENT_PROCESS);
-        }
     }
 }
 
@@ -247,14 +217,14 @@ fn print(out: &Value) {
 }
 
 pub fn run(core: &Core, argv: &[String]) -> i32 {
-    attach_parent_console();
+    platform::attach_parent_console();
     let (out, code) = execute(core, argv, &mut std::io::stdin());
     print(&out);
     code
 }
 
 pub fn print_usage_error(message: &str) -> i32 {
-    attach_parent_console();
+    platform::attach_parent_console();
     let (out, code) = usage_error(message);
     print(&out);
     code
@@ -339,9 +309,10 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod precheck_tests {
     use super::*;
+    use crate::platform::is_unc_like;
 
     #[test]
     fn json_file_rejects_unc_like_paths_before_opening() {

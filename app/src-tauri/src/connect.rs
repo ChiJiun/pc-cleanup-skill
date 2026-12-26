@@ -1,11 +1,12 @@
 //! 一鍵連結：
-//! - OpenRouter 登入（OAuth PKCE）：開瀏覽器讓使用者登入並同意，由本機 localhost 接收授權碼，換成 API key 存進 Windows 認證管理員。
+//! - OpenRouter 登入（OAuth PKCE）：開瀏覽器讓使用者登入並同意，由本機 localhost 接收授權碼，換成 API key 存進系統的金鑰儲存區（見 settings.rs）。
 //!   一個 OpenRouter 帳號就能使用 Claude、GPT、Gemini、Grok 等模型，費用由使用者自己的 OpenRouter 額度支付。
 //! - 加入／移除 Claude Desktop：把本程式的 MCP 設定寫進 Claude Desktop 的 claude_desktop_config.json。
 //!   寫入前一律跳原生確認視窗，並先備份原檔；原檔不是合法 JSON 時不動它。
 //! - 偵測地端模型：檢查 Ollama 與 LM Studio 是否在執行，列出已安裝的模型。
 
-use crate::confirm::{self, Origin};
+use crate::confirm::{self, Decision, Origin};
+use crate::platform::{self, APP_NAME, THIS_EXE};
 use base64::Engine;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -92,7 +93,7 @@ pub fn start_login() -> Result<PendingLogin, String> {
         urlencode(&callback),
         pkce_challenge(&verifier),
         state,
-        urlencode("Windows PC Cleanup")
+        urlencode(APP_NAME)
     );
     Ok(PendingLogin { listeners, auth_url, verifier, state })
 }
@@ -154,9 +155,9 @@ pub(crate) fn parse_callback(request_line: &str) -> Option<Vec<(String, String)>
 
 fn respond(mut s: TcpStream, ok: bool, zh: bool) {
     let (title, body) = if ok {
-        (msg(zh, "已連結 OpenRouter", "Connected to OpenRouter"), msg(zh, "可以關閉這個分頁，回到 Windows PC Cleanup。", "You can close this tab and go back to Windows PC Cleanup."))
+        (msg(zh, "已連結 OpenRouter", "Connected to OpenRouter"), msg(zh, &format!("可以關閉這個分頁，回到 {APP_NAME}。"), &format!("You can close this tab and go back to {APP_NAME}.")))
     } else {
-        (msg(zh, "連結失敗", "Connection failed"), msg(zh, "請回到 Windows PC Cleanup 重新嘗試。", "Go back to Windows PC Cleanup and try again."))
+        (msg(zh, "連結失敗", "Connection failed"), msg(zh, &format!("請回到 {APP_NAME} 重新嘗試。"), &format!("Go back to {APP_NAME} and try again.")))
     };
     let html = format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><title>{title}</title></head><body style=\"font-family:system-ui;padding:40px\"><h1>{title}</h1><p>{body}</p></body></html>"
@@ -436,8 +437,6 @@ pub async fn exchange_code(p: &PendingLogin, code: &str, zh: bool) -> Result<Str
 
 pub const SERVER_NAME: &str = "windows-pc-cleanup";
 const CONFIG_FILE: &str = "claude_desktop_config.json";
-/// Microsoft Store（MSIX）版 Claude Desktop 的套件資料夾名稱
-const MSIX_PACKAGE: &str = "Claude_pzs8sxrjxfjjc";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -453,36 +452,14 @@ pub struct ClaudeDesktopStatus {
     pub invalid_json: bool,
 }
 
-/// Claude Desktop 設定檔位置：Microsoft Store（MSIX）版在套件的 LocalCache 裡，一般安裝版在 %APPDATA%\Claude。
-/// 已有設定檔的位置優先；都沒有時，有 MSIX 套件就用 MSIX 的位置，否則用 %APPDATA%\Claude（資料夾要存在）。
+/// Claude Desktop 設定檔位置（各平台不同，見 platform::claude_config_path）；找不到 Claude Desktop 的設定資料夾時是 None
 pub fn claude_config_path() -> Option<PathBuf> {
     // 只有 debug 建置可用：測試時改寫暫存資料夾裡的設定檔，不碰使用者真正的 Claude Desktop 設定
     #[cfg(debug_assertions)]
     if let Some(d) = std::env::var_os("PCC_CLAUDE_CONFIG_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return Some(d.join(CONFIG_FILE));
     }
-    let mut candidates = Vec::new();
-    if let Some(local) = dirs::data_local_dir()
-        && let Ok(rd) = std::fs::read_dir(local.join("Packages"))
-    {
-        for e in rd.flatten() {
-            // 只比對 Claude Desktop 的完整套件名稱（名稱後半是發行者雜湊），不會誤選其他以 Claude_ 開頭的套件
-            if e.file_name().to_string_lossy().eq_ignore_ascii_case(MSIX_PACKAGE) && e.path().is_dir() {
-                candidates.push(e.path().join(r"LocalCache\Roaming\Claude"));
-            }
-        }
-    }
-    if let Some(roaming) = dirs::config_dir() {
-        candidates.push(roaming.join("Claude"));
-    }
-    if let Some(c) = candidates.iter().find(|d| d.join(CONFIG_FILE).is_file()) {
-        return Some(c.join(CONFIG_FILE));
-    }
-    // MSIX 套件存在時，設定資料夾可能還沒建立，直接用它
-    if let Some(c) = candidates.iter().find(|d| d.to_string_lossy().contains(r"\Packages\")) {
-        return Some(c.join(CONFIG_FILE));
-    }
-    candidates.into_iter().find(|d| d.is_dir()).map(|d| d.join(CONFIG_FILE))
+    platform::claude_config_path(CONFIG_FILE)
 }
 
 /// 讀取設定檔原始內容。檔案不存在 → Ok(None)；其他讀取錯誤（權限、被鎖住等）→ Err，避免把「讀不到」誤當成「沒有檔案」而覆寫掉。
@@ -558,8 +535,9 @@ pub(crate) fn updated_config(mut cfg: Map<String, Value>, entry: Option<Value>) 
 }
 
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let path = &platform::config_write_target(path).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.pcc-tmp");
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    platform::write_private(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
@@ -586,6 +564,9 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
         return Ok(true);
     }
     let exe = this_exe()?;
+    if add {
+        platform::check_exe_location(&exe, zh)?;
+    }
     let backup = backup_path(&path, 0);
     let mut details = vec![msg(zh, &format!("設定檔：{}", path.display()), &format!("Settings file: {}", path.display()))];
     if add {
@@ -599,15 +580,17 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
     let warning = if add {
         msg(
             zh,
-            "重新啟動 Claude Desktop 後生效。之後 Claude 可以呼叫這些清理工具；會改動檔案的動作仍會跳出這個確認視窗。注意：透過 MCP 交給 Claude 的掃描結果不會經過遮蔽。若之後移動或刪除這個 exe，需要重新連結。",
-            "Takes effect after you restart Claude Desktop. Claude can then call these cleanup tools; anything that changes files still shows this confirmation dialog. Note: scan results passed to Claude over MCP are not redacted. If you move or delete this exe later, connect again.",
+            &format!("重新啟動 Claude Desktop 後生效。之後 Claude 可以呼叫這些清理工具；會改動檔案的動作仍會跳出這個確認視窗。注意：透過 MCP 交給 Claude 的掃描結果不會經過遮蔽。若之後移動或刪除{}，需要重新連結。", THIS_EXE.0),
+            &format!("Takes effect after you restart Claude Desktop. Claude can then call these cleanup tools; anything that changes files still shows this confirmation dialog. Note: scan results passed to Claude over MCP are not redacted. If you move or delete {} later, connect again.", THIS_EXE.1),
         )
     } else {
         msg(zh, "重新啟動 Claude Desktop 後生效。", "Takes effect after you restart Claude Desktop.")
     };
-    let action = if add { msg(zh, "把 Windows PC Cleanup 加入 Claude Desktop", "Add Windows PC Cleanup to Claude Desktop") } else { msg(zh, "從 Claude Desktop 移除 Windows PC Cleanup", "Remove Windows PC Cleanup from Claude Desktop") };
-    if !confirm::ask(origin, zh, &action, &details, &warning) {
-        return Ok(false);
+    let action = if add { msg(zh, &format!("把 {APP_NAME} 加入 Claude Desktop"), &format!("Add {APP_NAME} to Claude Desktop")) } else { msg(zh, &format!("從 Claude Desktop 移除 {APP_NAME}"), &format!("Remove {APP_NAME} from Claude Desktop")) };
+    match confirm::decide(origin, zh, &action, &details, &warning) {
+        Decision::Approved => {}
+        Decision::Cancelled => return Ok(false),
+        Decision::NotConfirmed(why) => return Err(why),
     }
     let cfg = updated_config(existing.unwrap_or_default(), add.then(|| server_entry(&exe)));
     apply_confirmed(&path, &snapshot, &backup, &cfg, zh)?;
@@ -641,7 +624,7 @@ fn write_backup_with(path: &Path, preferred: &Path, bytes: &[u8], zh: bool, numb
     let mut target = preferred.to_path_buf();
     let mut n = 0;
     loop {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+        match platform::create_new_private(&target) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
                     drop(f);

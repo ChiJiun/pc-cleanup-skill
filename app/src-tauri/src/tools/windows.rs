@@ -8,66 +8,12 @@
 //!   確認視窗會顯示這個資料夾；隔離資料夾與紀錄中要搬回的項目只能在整理資料夾或工作階段資料夾底下。
 //!   這些範圍檢查除了比對字串，也會解析 junction／符號連結，確認實際位置仍在範圍內。
 
-use crate::confirm::{self, Origin};
-use crate::scripts::{self, PsArg, RunOutput};
-use crate::settings::Settings;
+use super::*;
+use crate::confirm;
+use crate::scripts::PsArg;
 use regex::Regex;
-use serde::Serialize;
-use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use serde_json::Map;
 use std::time::SystemTime;
-
-#[derive(Serialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResult {
-    pub ok: bool,
-    pub cancelled: bool,
-    pub exit_code: i32,
-    /// output 裡以 `ERROR: ` 開頭的行數。腳本的非終止錯誤不影響結束代碼，所以 ok 是 true 時也可能大於 0
-    pub error_lines: usize,
-    pub output: String,
-    pub data: Value,
-}
-
-pub struct Core {
-    pub session: Mutex<Option<PathBuf>>,
-    pub settings: Mutex<Settings>,
-}
-
-impl Core {
-    pub fn new() -> Self {
-        Core { session: Mutex::new(None), settings: Mutex::new(crate::settings::load()) }
-    }
-    pub fn lang(&self) -> String {
-        self.settings.lock().map(|s| s.lang.clone()).unwrap_or_else(|_| "en".into())
-    }
-}
-
-pub fn sessions_root() -> PathBuf {
-    // 測試用：可用環境變數改到暫存資料夾，避免寫進使用者的 PCCleanup
-    if let Some(p) = std::env::var_os("PCC_SESSIONS_ROOT").map(PathBuf::from).filter(|p| p.is_absolute()) {
-        return p;
-    }
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")).join("PCCleanup")
-}
-
-pub struct ToolSpec {
-    pub name: &'static str,
-    pub zh: &'static str,
-    pub en: &'static str,
-    pub schema: Value,
-}
-
-impl ToolSpec {
-    pub fn description(&self, lang: &str) -> &'static str {
-        if lang == "en" { self.en } else { self.zh }
-    }
-}
-
-fn obj(props: Value, required: &[&str]) -> Value {
-    json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
-}
 
 pub fn specs() -> Vec<ToolSpec> {
     let apply = json!({ "type": "boolean", "description": "false (default) = dry run only. true = actually run it; the user must approve a Windows confirmation dialog first." });
@@ -95,9 +41,43 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
+// ---- 給模型看的說明 ----
+
+/// 內建 AI 聊天的系統提示
+pub(crate) fn system_prompt(lang: &str) -> String {
+    let zh = r#"你是 Windows PC Cleanup 桌面程式裡的助理，幫使用者掃描電腦、清理不必要的檔案、整理資料夾，並檢查軟硬體健康。
+規則：
+1. 先看、後問、再動。先用唯讀工具掃描，向使用者說明發現與建議（大小、風險、可不可以還原），使用者同意後才執行。
+2. 會改動電腦的工具一律先試跑（apply=false），把結果摘要給使用者看；使用者同意後才用 apply=true。apply=true 會跳出 Windows 確認視窗，使用者按「確定」才會真的執行；如果使用者取消，就尊重決定，不要重試或換方式繞過。
+3. clear_folder 與 clean_old_files 只能處理 scan_cleanup_targets 列出、且 Action 相符的項目；其他項目（例如套件快取、Windows Update 快取、大型檔案、開機啟動、scan_system_items 列出的系統層 C 類項目、scan_installed_apps 列出的程式、scan_dev_artifacts 列出的開發產物與 AI 工作區、scan_git_projects 列出的 git 專案與專案產物、scan_app_data 列出的快取、舊版本與大型資料夾）只提供建議與官方做法，請使用者自己處理。
+4. 不要打開、讀取或要求查看個人敏感檔案（證件、密碼、金融、復原碼等）；看到這類檔名只提醒使用者自行處理。
+5. 不要建議結束使用者正在使用的程式；若有異常程序，說明原因並讓使用者決定。
+6. 使用者決定略過或待決定的項目，用 log_action 記下來；最後用 build_report 產生報告。
+7. 用繁體中文（台灣用語）回答，簡潔、條列，數字要附單位。路徑中的 %USERPROFILE% 是使用者資料夾的代稱，<user>、<computer> 是遮蔽後的使用者名稱與電腦名稱，都可以直接用在工具參數裡；<email> 是遮蔽後的電子郵件地址，無法還原，不要用在工具參數中。"#;
+    let en = r#"You are the assistant inside the Windows PC Cleanup desktop app. You help the user scan the PC, clean up unnecessary files, organize folders, and check hardware/software health.
+Rules:
+1. Look, then ask, then act. Scan with read-only tools first, explain findings and recommendations (size, risk, whether it can be undone), and act only after the user agrees.
+2. Tools that change the computer always run as a dry run first (apply=false); summarize the result for the user, and use apply=true only after they agree. apply=true shows a Windows confirmation dialog and runs only if the user clicks OK. If the user cancels, respect it: do not retry or work around it.
+3. clear_folder and clean_old_files can only act on items listed by scan_cleanup_targets with a matching Action. For anything else (package caches, Windows Update cache, large files, startup items, category C system items from scan_system_items, programs from scan_installed_apps, build artifacts and AI workspaces from scan_dev_artifacts, git repositories and project artifacts from scan_git_projects, caches, old versions and large folders from scan_app_data) give advice and the official method, and let the user do it.
+4. Do not open, read, or ask to see personal sensitive files (IDs, passwords, financial documents, recovery codes). If you see such file names, only remind the user to handle them.
+5. Do not suggest ending programs the user is using. If a process looks abnormal, explain why and let the user decide.
+6. Record items the user skips or leaves pending with log_action; finish with build_report.
+7. Reply in English, concise, with bullet points and units on numbers. %USERPROFILE% in paths stands for the user's folder, and <user> and <computer> stand for the redacted user name and computer name; all of them can be used directly in tool arguments. <email> is a redacted email address that cannot be restored; do not use it in tool arguments."#;
+    if lang == "en" { en.into() } else { zh.into() }
+}
+
+/// MCP initialize 回應裡的 instructions
+pub(crate) fn mcp_instructions(lang: &str) -> &'static str {
+    if lang == "en" {
+        "Windows PC Cleanup tools. Look, then ask, then act: scan with read-only tools first, explain findings to the user, and only call tools with apply=true after the user agrees. Every apply=true call shows a Windows confirmation dialog on this PC; if the user cancels, do not retry or work around it. clear_folder/clean_old_files only accept items from scan_cleanup_targets. Never open personal sensitive files. scan_large_items, scan_installed_apps, scan_dev_artifacts, scan_app_data and health_check can take several minutes; tell the user before calling them. scan_git_projects never runs git, so it cannot tell whether a repository is pushed; tell the user to check that themselves. Results contain local paths and are returned unredacted."
+    } else {
+        "Windows 電腦清理工具。先看、後問、再動：先用唯讀工具掃描並向使用者說明，使用者同意後才用 apply=true。每個 apply=true 都會在這台電腦跳出 Windows 確認視窗；使用者取消時不要重試或繞過。clear_folder／clean_old_files 只接受 scan_cleanup_targets 列出的項目。不要開啟個人敏感檔案。scan_large_items、scan_installed_apps、scan_dev_artifacts、scan_app_data、health_check 可能要數分鐘，呼叫前先告訴使用者。scan_git_projects 不執行 git，無法判斷專案是否已推送，要請使用者自行確認。結果含本機路徑，不會遮蔽。"
+    }
+}
+
 // ---- 參數 ----
 
-fn expand(s: &str) -> String {
+pub(crate) fn expand(s: &str) -> String {
     let mut out = s.trim().to_string();
     if let Some(rest) = out.strip_prefix("~\\").or_else(|| out.strip_prefix("~/"))
         && let Some(h) = dirs::home_dir()
@@ -114,27 +94,9 @@ fn expand(s: &str) -> String {
     crate::llm::Redactor::shared().restore(&out)
 }
 
-fn arg_s(a: &Value, k: &str) -> Option<String> {
-    a.get(k).and_then(|v| v.as_str()).map(expand).filter(|x| !x.is_empty())
-}
-fn arg_raw(a: &Value, k: &str) -> Option<String> {
-    a.get(k).and_then(|v| v.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty())
-}
-fn arg_i(a: &Value, k: &str) -> Option<i64> {
-    a.get(k).and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())))
-}
-fn arg_b(a: &Value, k: &str) -> bool {
-    a.get(k).and_then(|v| v.as_bool().or_else(|| v.as_str().map(|s| s.eq_ignore_ascii_case("true")))).unwrap_or(false)
-}
-fn arg_arr(a: &Value, k: &str) -> Vec<String> {
-    match a.get(k) {
-        Some(Value::Array(v)) => v.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
-        Some(Value::String(s)) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
-        _ => vec![],
-    }
-}
-
 // ---- 路徑 ----
+
+pub(crate) use is_drive_abs as is_abs_path;
 
 /// 只看字串：X:\ 或 X:/ 開頭的磁碟路徑，不含控制字元、? * " < > |，第 3 個字元之後也不能再有 :（擋 ADS）。
 /// 不呼叫任何檔案系統 API；UNC（\\主機、//主機）、\\?\、\\.\、C:相對路徑都不通過。
@@ -251,7 +213,7 @@ pub fn canonical(p: &Path) -> Option<PathBuf> {
     })
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().trim_end_matches('\\').eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\'))
 }
 
@@ -364,16 +326,6 @@ fn common_root<'a>(sources: impl Iterator<Item = &'a str>, zh: bool) -> Result<P
     root.ok_or_else(|| msg(zh, "計畫或紀錄沒有任何項目。", "The plan or log has no entries."))
 }
 
-/// 清單太長時只列前幾項，其餘以「等 N 項」表示
-fn short_list(items: &[String], zh: bool) -> String {
-    const MAX: usize = 8;
-    let mut s = items.iter().take(MAX).cloned().collect::<Vec<_>>().join(if zh { "、" } else { ", " });
-    if items.len() > MAX {
-        s.push_str(&msg(zh, &format!(" 等 {} 項", items.len()), &format!(" and {} more", items.len() - MAX)));
-    }
-    s
-}
-
 pub(crate) struct PlanSummary {
     root: PathBuf,
     moves: usize,
@@ -466,13 +418,6 @@ pub(crate) fn summarize_log(rows: &[Value], sessions: Option<&Path>, zh: bool) -
     Ok(LogSummary { root, restorable, in_bin })
 }
 
-fn read_json(p: &Path) -> Value {
-    std::fs::read_to_string(p)
-        .ok()
-        .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or(Value::Null)
-}
-
 fn read_csv(p: &Path) -> Value {
     let Ok(text) = std::fs::read_to_string(p) else { return Value::Null };
     let mut rdr = csv::ReaderBuilder::new().from_reader(text.trim_start_matches('\u{feff}').as_bytes());
@@ -512,25 +457,6 @@ fn newest_new(before: &[(PathBuf, SystemTime)], after: Vec<(PathBuf, SystemTime)
 
 // ---- 執行 ----
 
-fn msg(zh: bool, z: &str, e: &str) -> String {
-    if zh { z.to_string() } else { e.to_string() }
-}
-
-fn finish(out: RunOutput, data: Value) -> ToolResult {
-    ToolResult { ok: out.exit_code == 0, cancelled: false, exit_code: out.exit_code, error_lines: scripts::count_error_lines(&out.output), output: out.output, data }
-}
-
-fn cancelled(zh: bool) -> ToolResult {
-    ToolResult {
-        ok: false,
-        cancelled: true,
-        exit_code: -1,
-        error_lines: 0,
-        output: msg(zh, "使用者在確認視窗按了取消，沒有執行。", "The user clicked Cancel in the confirmation dialog; nothing was done."),
-        data: Value::Null,
-    }
-}
-
 fn new_session(core: &Core, root: &Path, lang: &str) -> Result<PathBuf, String> {
     let sroot = sessions_root();
     let out = scripts::run(root, "new-session.ps1", &[PsArg::Str("Root", sroot.to_string_lossy().into()), PsArg::Str("Lang", lang.into())])?;
@@ -540,11 +466,6 @@ fn new_session(core: &Core, root: &Path, lang: &str) -> Result<PathBuf, String> 
     }
     *core.session.lock().map_err(|e| e.to_string())? = Some(dir.clone());
     Ok(dir)
-}
-
-/// 目前的工作階段；資料夾裡有 baseline.json 才算
-fn current_session(core: &Core) -> Result<Option<PathBuf>, String> {
-    Ok(core.session.lock().map_err(|e| e.to_string())?.clone().filter(|s| s.join("baseline.json").is_file()))
 }
 
 fn ensure_session(core: &Core, root: &Path, lang: &str) -> Result<PathBuf, String> {

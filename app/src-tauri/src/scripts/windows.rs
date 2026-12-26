@@ -1,6 +1,7 @@
 //! 內嵌 skill 的 PowerShell 腳本，執行前解壓到使用者的 LocalAppData，再用 Windows PowerShell 執行。
 //! 每次執行前都會比對內容、不同就覆寫，避免執行到被改過或舊版本的腳本。
 
+use super::{ERROR_PREFIX, PythonStatus, RunOutput};
 use base64::Engine;
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -9,7 +10,7 @@ use std::process::{Command, Stdio};
 
 macro_rules! embed {
     ($($dir:literal / $name:literal),* $(,)?) => {
-        &[ $( ($dir, $name, include_bytes!(concat!("../../../skills/pc-cleanup/", $dir, "/", $name)) as &[u8]) ),* ]
+        &[ $( ($dir, $name, include_bytes!(concat!("../../../../skills/pc-cleanup/", $dir, "/", $name)) as &[u8]) ),* ]
     };
 }
 
@@ -64,16 +65,16 @@ pub fn scripts_dir(root: &Path) -> PathBuf {
     root.join("scripts").join("windows")
 }
 
+/// Windows 的腳本用內建的 PowerShell 5.1，不需要 Python
+pub fn python_status() -> Option<PythonStatus> {
+    None
+}
+
 pub enum PsArg {
     Str(&'static str, String),
     Int(&'static str, i64),
     Arr(&'static str, Vec<String>),
     Switch(&'static str),
-}
-
-pub struct RunOutput {
-    pub exit_code: i32,
-    pub output: String,
 }
 
 /// PowerShell 單引號字串。單引號（含 PowerShell 也當成引號的彎引號）一律重複一次。
@@ -88,19 +89,6 @@ pub fn ps_quote(s: &str) -> String {
     }
     out.push('\'');
     out
-}
-
-/// 錯誤記錄在 output 裡的行首標記（build_command 與 run 加上），count_error_lines 依它計數
-const ERROR_PREFIX: &str = "ERROR: ";
-
-/// output 裡有幾行是用 ERROR_PREFIX 標記的錯誤。只看行首，一般輸出中間含「ERROR」字樣的行不算；
-/// 一筆錯誤的訊息有多行時只有第一行有標記，算一筆。
-/// 限制：標記和一般輸出混在同一份文字裡，腳本自己印出以「ERROR: 」開頭的行會被一起算進去
-///（目前內嵌的腳本自己沒有這種輸出，只有 log_action 會照印呼叫端給的文字）。
-/// 腳本自己攔下或隱藏的錯誤（try/catch、-ErrorAction SilentlyContinue）不在 output 裡，算不到。
-pub fn count_error_lines(output: &str) -> usize {
-    // 訊息是空白、又在輸出最後時，run 的 trim_end 會去掉標記結尾的空白，只剩「ERROR:」
-    output.lines().filter(|l| l.starts_with(ERROR_PREFIX) || *l == ERROR_PREFIX.trim_end()).count()
 }
 
 fn build_command(script: &Path, args: &[PsArg]) -> String {
@@ -186,6 +174,7 @@ pub fn run(root: &Path, script: &str, args: &[PsArg]) -> Result<RunOutput, Strin
 
 #[cfg(test)]
 mod tests {
+    use super::super::count_error_lines;
     use super::*;
 
     #[test]
@@ -211,18 +200,6 @@ mod tests {
     fn clixml_errors_are_extracted() {
         let s = "#< CLIXML\r\n<Objs><S S=\"Error\">bad &amp; worse_x000D__x000A_</S></Objs>";
         assert_eq!(clean_stderr(s), "bad & worse");
-    }
-
-    #[test]
-    fn error_lines_are_counted_by_the_wrapper_prefix() {
-        assert_eq!(count_error_lines(""), 0);
-        assert_eq!(count_error_lines("Plan: x.csv\n  Images    2"), 0);
-        // 一般輸出剛好含 ERROR 字樣、但不是行首的標記
-        assert_eq!(count_error_lines("0 ERROR: found\n  ERROR: indented\nERRORS: 3\nERROR 5\nerror: lower case\nERROR:no space"), 0);
-        // 多筆錯誤夾在一般輸出之間；一筆錯誤的訊息有多行時算一筆
-        assert_eq!(count_error_lines("ERROR: first\nok line\nERROR: second\n  detail of second\nERROR: "), 3);
-        // 空白訊息在最後一行，結尾空白被 trim_end 去掉
-        assert_eq!(count_error_lines("ok\nERROR:"), 1);
     }
 
     /// 真的用 Windows PowerShell 執行：腳本寫出非終止錯誤後正常結束（結束代碼 0），錯誤有被標記與計數；

@@ -1,5 +1,6 @@
 //! 整合測試：實際啟動 pc-cleanup.exe 的 --mcp 與 --cli 模式，確認 agent 能連上。
 //! 只呼叫唯讀工具，不會改動電腦；工作階段資料夾導到暫存資料夾。
+//! 標了 cfg(windows) 的測試只適用內嵌的 PowerShell 腳本；Linux／macOS 對應的測試在 unix_modes.rs。
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
@@ -215,6 +216,7 @@ fn both_cli_entry_points_agree_and_misplaced_cli_flag_is_an_error() {
 }
 
 /// pc-cleanup-cli.exe 必須是主控台程式（PE subsystem = 3），shell 才會等它結束並取得結束代碼
+#[cfg(windows)]
 #[test]
 fn cli_executable_is_a_console_program() {
     let b = std::fs::read(CLI_EXE).unwrap();
@@ -226,6 +228,7 @@ fn cli_executable_is_a_console_program() {
 }
 
 /// scan_git_projects／scan_app_data 是唯讀工具；scan_git_projects 用 roots 掃一個暫存的小資料夾，確認參數會傳到腳本
+#[cfg(windows)]
 #[test]
 fn git_projects_and_app_data_tools_are_read_only_and_scan_git_projects_runs() {
     let mut m = Mcp::start();
@@ -261,6 +264,7 @@ fn git_projects_and_app_data_tools_are_read_only_and_scan_git_projects_runs() {
 }
 
 /// 解析成長檔名的完整路徑（去掉 \\?\ 前綴）
+#[cfg(windows)]
 fn long_path(p: &std::path::Path) -> std::path::PathBuf {
     let c = std::fs::canonicalize(p).unwrap();
     let s = c.to_string_lossy();
@@ -268,6 +272,7 @@ fn long_path(p: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// 惡意的 roots（UNC、含 ~ 的短檔名、\\?\）要在建立工作階段或執行 PowerShell 之前就被拒絕，不能等網路逾時
+#[cfg(windows)]
 #[test]
 fn unsafe_roots_are_rejected_before_anything_runs() {
     let sessions = std::env::temp_dir().join(format!("pcc-agent-unsafe-{}", std::process::id()));
@@ -306,6 +311,7 @@ fn unsafe_roots_are_rejected_before_anything_runs() {
 /// （5.1 會用自己的 DLL 把那份 7.0.0.0 的資訊清單載入成功，但 Get-FileHash 在 5.1 是 psm1 裡的函式，不在 DLL 裡）。
 /// 這裡只在啟動的子行程上設定 PSModulePath（不改這個測試行程、使用者或系統的環境變數），
 /// 用 fixtures 裡形狀相同的假模組重現同樣的情況，所以不需要真的安裝 PowerShell 7
+#[cfg(windows)]
 #[test]
 fn embedded_scripts_do_not_inherit_the_callers_ps_module_path() {
     let base = std::env::temp_dir().join(format!("pcc-agent-modpath-{}", std::process::id()));
@@ -356,6 +362,7 @@ fn embedded_scripts_do_not_inherit_the_callers_ps_module_path() {
 
 /// 在 base 底下建立一個放了兩份相同內容檔案的資料夾，給 organize_plan 用。
 /// 修改時間設在一天前：organize-plan.ps1 不處理最近 10 分鐘內修改過的檔案
+#[cfg(windows)]
 fn duplicate_files(base: &std::path::Path) -> std::path::PathBuf {
     let root = base.join("to-organize");
     std::fs::create_dir_all(&root).unwrap();
@@ -369,6 +376,7 @@ fn duplicate_files(base: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// organize_plan 的結果中，因為內容重複而要移除的列數（Keep 是保留的那一份，只有重複檔才有）
+#[cfg(windows)]
 fn duplicate_rows(v: &Value) -> usize {
     v["data"]["rows"].as_array().unwrap_or_else(|| panic!("{v}")).iter().filter(|r| r["Action"] == "Recycle" && r["Keep"].as_str().is_some_and(|k| k.ends_with("photo.jpg"))).count()
 }
@@ -376,6 +384,7 @@ fn duplicate_rows(v: &Value) -> usize {
 /// 腳本遇到非終止錯誤、但結束代碼仍是 0 時，呼叫端要看得出來：CLI 的 errorLines、MCP 的 _meta.errorLines 與文字說明；
 /// ok、isError 與結束代碼不變。
 /// 做法：用不共用的方式開著其中一個檔案，organize_plan 算雜湊時 Get-FileHash 會寫出一筆非終止錯誤
+#[cfg(windows)]
 #[test]
 fn script_errors_are_counted_when_the_tool_still_succeeds() {
     use std::os::windows::fs::OpenOptionsExt;
@@ -414,6 +423,7 @@ fn script_errors_are_counted_when_the_tool_still_succeeds() {
 
 /// clear_folder／clean_old_files／organize_apply 只能處理目前工作階段裡已有的清單或計畫：
 /// 還沒有工作階段時直接拒絕，不建立新的工作階段（也就不執行 PowerShell），不留下空的工作階段資料夾
+#[cfg(windows)]
 #[test]
 fn tools_that_need_session_content_do_not_create_a_session() {
     let sessions = std::env::temp_dir().join(format!("pcc-agent-nosession-{}", std::process::id()));
@@ -455,6 +465,7 @@ fn tools_that_need_session_content_do_not_create_a_session() {
     assert!(!sessions.exists(), "sessions folder was created");
 }
 
+#[cfg(windows)]
 #[test]
 fn session_root_with_tilde_is_not_rejected_as_short_name() {
     // 使用者名稱含 ~ 時，工作階段根資料夾本身就含 ~；這段前綴裡的 ~ 不能讓 plan／log 被拒

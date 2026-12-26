@@ -1,9 +1,8 @@
-//! 使用者設定（存成 JSON）與 API key（存在 Windows 認證管理員，不寫進任何檔案）。
+//! 使用者設定（存成 JSON）與 API key（存在 Windows 認證管理員、macOS 鑰匙圈或 Linux 的 Secret Service，不寫進任何檔案）。
 
+use crate::platform;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-
-const KEYRING_SERVICE: &str = "windows-pc-cleanup";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
@@ -18,7 +17,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            lang: system_lang().to_string(),
+            lang: platform::system_lang().to_string(),
             provider: "anthropic".into(),
             model: "claude-sonnet-5-5".into(),
             base_url: String::new(),
@@ -27,19 +26,12 @@ impl Default for Settings {
     }
 }
 
-/// 系統介面語言是中文就用 zh-TW，其他用 en（與腳本的判斷一致）
-pub fn system_lang() -> &'static str {
-    // SAFETY：沒有參數的查詢函式
-    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
-    if id & 0x3ff == 0x04 { "zh-TW" } else { "en" }
-}
-
-fn path() -> PathBuf {
-    dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("WindowsPcCleanup").join("settings.json")
+fn path() -> Option<PathBuf> {
+    platform::config_dir().map(|d| d.join("settings.json"))
 }
 
 pub fn load() -> Settings {
-    let mut s: Settings = std::fs::read_to_string(path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let mut s: Settings = path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     s.sanitize();
     s
 }
@@ -58,23 +50,34 @@ impl Settings {
 }
 
 pub fn save(s: &Settings) -> Result<(), String> {
-    let p = path();
+    let p = path().ok_or("settings folder not found")?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
     std::fs::write(&p, serde_json::to_string_pretty(s).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-fn entry(provider: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, provider).map_err(|e| e.to_string())
+fn entry(provider: &str) -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new(platform::KEYRING_SERVICE, provider)
 }
 
-pub fn set_key(provider: &str, key: &str) -> Result<(), String> {
+/// 先確認金鑰有地方存，再開始需要使用者操作的登入流程（登入後才發現不能存，換到的 key 就白費了）
+pub fn check_key_store(zh: bool) -> Result<(), String> {
+    if !platform::CHECK_KEY_STORE_FIRST {
+        return Ok(());
+    }
+    match entry("openrouter").and_then(|e| e.get_password()) {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(platform::key_error(&e, zh)),
+    }
+}
+
+pub fn set_key(provider: &str, key: &str, zh: bool) -> Result<(), String> {
     let key = key.trim();
     if key.is_empty() {
         return Err("empty key".into());
     }
-    entry(provider)?.set_password(key).map_err(|e| e.to_string())
+    entry(provider).and_then(|e| e.set_password(key)).map_err(|e| platform::key_error(&e, zh))
 }
 
 pub fn get_key(provider: &str) -> Option<String> {
@@ -82,8 +85,51 @@ pub fn get_key(provider: &str) -> Option<String> {
 }
 
 pub fn delete_key(provider: &str) -> Result<(), String> {
-    match entry(provider)?.delete_credential() {
+    match entry(provider).and_then(|e| e.delete_credential()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// keyring 沒有開對 feature 時會默默改用只存在記憶體的假儲存區；三個平台都必須是真的（刪除之前一直保留）
+    #[test]
+    fn api_keys_use_a_real_credential_store() {
+        let p = keyring::default::default_credential_builder().persistence();
+        assert!(matches!(p, keyring::credential::CredentialPersistence::UntilDelete));
+    }
+
+    /// 給下一個測試在子行程裡執行；單獨執行時什麼都不做
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn key_store_probe() {
+        if std::env::var_os("PCC_TEST_NO_KEY_STORE").is_some() {
+            let e = super::set_key("openrouter", "not-a-real-key", false).unwrap_err();
+            assert!(e.contains("was not saved"), "{e}");
+            assert!(super::check_key_store(true).unwrap_err().contains("沒有儲存"));
+            assert!(super::get_key("openrouter").is_none());
+            println!("probe finished");
+        }
+    }
+
+    /// 沒有 Secret Service 時要明確回錯誤，而且不在使用者資料夾留下任何檔案
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn without_a_secret_service_the_key_is_not_saved_anywhere() {
+        let home = std::env::temp_dir().join(format!("pcc-nokeys-{}", std::process::id()));
+        std::fs::create_dir(&home).unwrap();
+        let mut c = std::process::Command::new(std::env::current_exe().unwrap());
+        c.args(["--exact", "settings::tests::key_store_probe", "--nocapture"]).env("PCC_TEST_NO_KEY_STORE", "1").env("HOME", &home);
+        c.env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", home.join("no-bus").display()));
+        for k in ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"] {
+            c.env_remove(k);
+        }
+        let out = c.output().unwrap();
+        let left = std::fs::read_dir(&home).unwrap().count();
+        let _ = std::fs::remove_dir_all(&home);
+        let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("probe finished"), "{text}");
+        assert_eq!(left, 0);
     }
 }

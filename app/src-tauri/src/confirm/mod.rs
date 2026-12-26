@@ -1,21 +1,37 @@
-//! 會改動電腦的動作，一律在這裡用 Windows 原生對話框向使用者確認。
+//! 會改動電腦的動作，一律在這裡用作業系統的原生對話框向使用者確認。
 //! 前端與 AI 都只能「提出」要求，按下確定的只能是使用者本人。預設按鈕是「取消」。
+//! Windows 用 MessageBoxW（windows.rs）；Linux 用 GTK、macOS 用 NSAlert，在另一個行程裡顯示（unix.rs、linux.rs、macos.rs）。
+//! 視窗開不起來、被關閉或逾時，一律當成沒有同意。沒有任何參數、環境變數或設定可以略過。
 
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IDOK, MB_DEFBUTTON2, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
-};
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod imp;
+#[cfg(unix)]
+#[path = "unix.rs"]
+mod imp;
+
+pub use imp::helper_main;
+
+use crate::platform::{APP_NAME, CLI_SOURCES};
+
+/// 確認的結果。只有 Approved 可以執行
+#[derive(Debug, PartialEq)]
+pub enum Decision {
+    Approved,
+    /// 使用者按了取消或關閉視窗
+    Cancelled,
+    /// 視窗開不起來或逾時；內容是要給使用者看的說明。Windows 的 MessageBoxW 失敗時算 Cancelled，不會用到
+    #[cfg_attr(windows, allow(dead_code))]
+    NotConfirmed(String),
+}
 
 pub enum Origin {
-    /// 桌面程式本身（附上主視窗 HWND，讓對話框成為它的子視窗）
-    Gui(isize),
+    /// 桌面程式本身（Windows 附上主視窗 HWND，讓對話框成為它的子視窗；Linux／macOS 不使用這個值）
+    Gui(#[cfg_attr(unix, allow(dead_code))] isize),
     /// 外部 MCP 用戶端
     Mcp,
     /// 命令列模式（pc-cleanup-cli.exe 或 pc-cleanup.exe --cli，通常是不支援 MCP 的 agent 或腳本）
     Cli,
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// 會改變文字顯示方式的 bidi 控制字元與行分隔字元
@@ -64,10 +80,10 @@ pub(crate) fn body_text(origin: &Origin, zh: bool, action: &str, details: &[Stri
         });
     }
     if matches!(origin, Origin::Cli) {
-        body.push_str(if zh {
-            "這個要求來自命令列（pc-cleanup-cli.exe 或 pc-cleanup.exe --cli，可能是 AI agent 或腳本）。\n\n"
+        body.push_str(&if zh {
+            format!("這個要求來自命令列（{}，可能是 AI agent 或腳本）。\n\n", CLI_SOURCES.0)
         } else {
-            "This request comes from the command line (pc-cleanup-cli.exe or pc-cleanup.exe --cli, possibly an AI agent or a script).\n\n"
+            format!("This request comes from the command line ({}, possibly an AI agent or a script).\n\n", CLI_SOURCES.1)
         });
     }
     body.push_str(&one_line(action));
@@ -89,18 +105,16 @@ pub(crate) fn body_text(origin: &Origin, zh: bool, action: &str, details: &[Stri
     body
 }
 
-pub fn ask(origin: &Origin, zh: bool, action: &str, details: &[String], warning: &str) -> bool {
+pub fn decide(origin: &Origin, zh: bool, action: &str, details: &[String], warning: &str) -> Decision {
     let body = body_text(origin, zh, action, details, warning);
-    let title = if zh { "Windows PC Cleanup：確認執行" } else { "Windows PC Cleanup: confirm" };
-    let hwnd = match origin {
-        Origin::Gui(h) => *h as *mut core::ffi::c_void,
-        Origin::Mcp | Origin::Cli => std::ptr::null_mut(),
-    };
-    let (b, t) = (wide(&body), wide(title));
-    let style = MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST | MB_SETFOREGROUND;
-    // SAFETY：兩個字串都以 0 結尾，並在呼叫期間保持存活
-    let r = unsafe { MessageBoxW(hwnd, b.as_ptr(), t.as_ptr(), style) };
-    r == IDOK
+    let title = if zh { format!("{APP_NAME}：確認執行") } else { format!("{APP_NAME}: confirm") };
+    imp::show(origin, zh, &title, &body)
+}
+
+/// 只需要知道同不同意時使用（Windows 的工具）
+#[cfg_attr(unix, allow(dead_code))]
+pub fn ask(origin: &Origin, zh: bool, action: &str, details: &[String], warning: &str) -> bool {
+    decide(origin, zh, action, details, warning) == Decision::Approved
 }
 
 #[cfg(test)]
@@ -136,8 +150,8 @@ mod tests {
         assert_eq!(lines[7], "檔案會直接刪除，不會進資源回收筒。");
         assert_eq!(lines.len(), 10, "{body}");
         // 命令列來源的說明與英文版
-        assert!(body_text(&Origin::Cli, true, "a", &[], "").starts_with("這個要求來自命令列（pc-cleanup-cli.exe 或 pc-cleanup.exe --cli"));
-        assert!(body_text(&Origin::Cli, false, "a", &[], "").starts_with("This request comes from the command line (pc-cleanup-cli.exe or pc-cleanup.exe --cli"));
+        assert!(body_text(&Origin::Cli, true, "a", &[], "").starts_with(&format!("這個要求來自命令列（{}", CLI_SOURCES.0)));
+        assert!(body_text(&Origin::Cli, false, "a", &[], "").starts_with(&format!("This request comes from the command line ({}", CLI_SOURCES.1)));
         assert_eq!(body_text(&Origin::Gui(0), false, "a", &["b\nc".into()], ""), "a\n\nb c\n\nClick OK to run it, or Cancel to skip.");
     }
 }
