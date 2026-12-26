@@ -33,7 +33,7 @@
 
 `scan-system-items.ps1` 另外回報 Compact OS 是否開啟（`compact-os`，附系統磁碟剩餘空間）；這是可以建議的設定，不是要刪除的東西。
 
-**不走訪 Windows 沙箱／容器的資料。** 啟用 Windows 沙箱或容器功能的電腦，`%ProgramData%\Microsoft\Windows\Containers\Layers` 底下有很多 layer。每開啟或列舉 layer 裡的一個資料夾，Windows 的驅動程式 `wcifs.sys` 就洩漏一份核心記憶體，只有重新啟動才會釋放（[microsoft/Windows-Containers#646](https://github.com/microsoft/Windows-Containers/issues/646)）；掃整顆系統磁碟一次可能漏掉約 0.6～1 GB。所以這裡的腳本都不進入任何 `...\Microsoft\Windows\Containers` 資料夾，`-Roots` 直接或經由連結指到它或它裡面時也一樣。掃描遇到時用代碼 `container-layers` 記下來（`large-items.json` 的 `skippedRoots`、`dev-artifacts.json` 的 `skippedPaths`、`git-projects.json` 的 `scope.skippedRoots`），文字輸出與報告也會說明。要告訴使用者這個位置是刻意沒掃，大小沒有計入。
+**不走訪 Windows 沙箱／容器的資料。** 啟用 Windows 沙箱或容器功能的電腦，`%ProgramData%\Microsoft\Windows\Containers\Layers` 底下有很多 layer。每開啟或列舉 layer 裡的一個資料夾，Windows 的驅動程式 `wcifs.sys` 就洩漏一份核心記憶體，只有重新啟動才會釋放（[microsoft/Windows-Containers#646](https://github.com/microsoft/Windows-Containers/issues/646)）；掃整顆系統磁碟一次可能漏掉約 0.6～1 GB。所以這裡的腳本都不進入任何 `...\Microsoft\Windows\Containers` 資料夾，`-Roots` 直接或經由連結指到它或它裡面時也一樣。掃描遇到時用代碼 `container-layers` 記下來（`large-items.json` 的 `skippedRoots`、`dev-artifacts.json` 的 `skippedPaths`、`git-projects.json` 的 `scope.skippedRoots`、`cleanup-targets.json`／`app-data.json`／`installed-apps.json` 的 `skippedRoots`），文字輸出與報告也會說明。要告訴使用者這個位置是刻意沒掃，大小沒有計入，所以包含它的大小都是下限。判斷依據是資料夾的位置，所以擋不到 Docker 的 `windowsfilter` 資料夾（Windows 容器映像），以及 `Containers` 用 junction 搬到別處後的目標；不要掃描這些位置或它們所在的整顆磁碟。
 
 **不要自己遞迴列舉 `C:\` 或 `C:\ProgramData`** 而不排除這個資料夾（`Get-ChildItem -Recurse`、`dir /s`、`robocopy /L`、`du`、`find`、`rg`，從 WSL 經由 `/mnt/c` 也一樣），改用掃描腳本。這個資料夾由 Windows 管理，不要手動刪除裡面的東西。
 
