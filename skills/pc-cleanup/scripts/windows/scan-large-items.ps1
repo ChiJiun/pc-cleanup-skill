@@ -21,7 +21,7 @@ if (-not $Roots) { $Roots = @(Get-PccDriveSnapshot | ForEach-Object { "$($_.Driv
 $skippedRoots = New-Object System.Collections.Generic.List[object]
 $Roots = @(foreach ($r in $Roots) {
     $why = Get-PccUnsafePathReason (ConvertTo-PccArgPath $r)
-    if ($why) { $skippedRoots.Add([pscustomobject]@{ Path = $r; Reason = $why; Code = (Get-PccSkipCode $why) }) } else { $r }
+    if ($why) { if (-not (Test-PccSkipListed $skippedRoots $r)) { $skippedRoots.Add([pscustomobject]@{ Path = $r; Reason = $why; Code = (Get-PccSkipCode $why) }) } } else { $r }
 })
 
 # 展開 junction 後去掉重複或被其他根目錄包含的項目，避免同一個位置算兩次

@@ -926,7 +926,7 @@ try {
         $nwTilde = Join-Path $nw 'a~b'; New-Item -ItemType Directory -Path $nwTilde | Out-Null
         ${function:Get-PccFinalPath} = { param([string]$Path, [switch]$VolumeGuid) $null }
         try { $why = "$(Get-PccUnsafePathReason $nwTilde)" } finally { ${function:Get-PccFinalPath} = $origFinal }
-        Assert ($why -match 'could not read' -and (Get-PccSkipText $why) -match '無法確認實際位置' -and (Get-PccSkipText "link C:\a -> C:\b: $why") -match '無法確認實際位置' -and (Get-PccSkipText (Get-PccUnsafePathReason $nwUnc)) -match '不在本機固定磁碟上') "確認不了實際位置時，說明寫的是真正的原因（$why）"
+        Assert ($why -match 'could not read' -and (Get-PccSkipText $why) -match '無法確認實際位置' -and (Get-PccSkipText "link C:\a -> C:\b: $why") -match '無法確認實際位置' -and (Get-PccSkipText (Get-PccUnsafePathReason $nwUnc)) -match '不在本機固定磁碟上' -and -not @('drive Z: could not be checked', 'drive Z: could not be queried', "drive Z: is substituted for \??\C:\a (could not read C:\a)", 'link target could not be read: C:\a' | Where-Object { (Get-PccSkipText $_) -notmatch '無法確認實際位置' }).Count) "確認不了實際位置時，說明寫的是真正的原因（$why）"
         # 名稱以「.」結尾的資料夾只能用短檔名走進去（完整名稱正規化後會少掉「.」，變成不存在的路徑）：裡面的連結指到網路位置時也要拒絕。
         # 連結實際上只指向測試資料夾，網路位置用替身代入
         if ($nwForms['8.3 短檔名']) {
@@ -947,6 +947,11 @@ try {
                 cmd /c rmdir "$nwDot\DOTTAR~1"
             }
         }
+
+        # 解析不出實際位置而且名稱是 Containers：當成容器資料不進入（PowerShell 與 C# 相同）；其他名稱不受影響
+        ${function:Get-PccFinalPath} = { param([string]$Path, [switch]$VolumeGuid) $null }
+        try { $nwNr = "$(Test-PccNoWalkDir "$nw\no-such\containers\"),$(Test-PccNoWalkDir "$nw\no-such\other")" } finally { ${function:Get-PccFinalPath} = $origFinal }
+        $nwNr += ",$((Invoke-PccWalk -Root "$nw\no-such\containers").NotEntered.Count),$((Invoke-PccWalk -Root "$nw\no-such\other").NotEntered.Count)"; Assert ($nwNr -eq 'True,False,1,0') "解析不出實際位置時，只有名稱是 Containers 的不進入（$nwNr）"
 
         # 2. 走訪引擎：從上層走訪、起點是連結、起點直接指到裡面
         foreach ($r in @(@($nwPd, 1000), @("\\?\$nwPd", 1000), @((Join-Path $nw 'j-ms'), 900))) {
@@ -1026,6 +1031,13 @@ try {
         $s2 = Join-Path $work 'nw-dv'; $o = Run 'scan-dev-artifacts.ps1' @('-SessionDir', $s2, '-Roots', (Join-Path $nw 'dv'), '-MinItemMB', '0', '-ClaudeTempDir', $nwNone, '-CodexDirs', (Join-Path $nw 'cx'), '-SkipAppCaches')
         $sk = @((Read-PccJson (Join-Path $s2 'dev-artifacts.json')).skippedPaths)
         foreach ($p in $nwNm, $nwCx) { Assert (@($sk | Where-Object { $_.Path -eq $p -and $_.Code -eq 'container-layers' }).Count -eq 1 -and $o.Contains("略過 $p：刻意不掃")) "scan-dev-artifacts 量測時遇到的也列在 skippedPaths：$($p.Substring($nw.Length))" }
+        # 被拒絕的 -Roots 重複給（只差大小寫、結尾反斜線）時只列一次；scan-git-projects 的文字也寫出真正的原因，JSON 欄位不變。UNC 只比對字串，不連線
+        $s2 = Join-Path $work 'nw-unc'; $nwTwo = "-SessionDir '$s2' -Roots '\\127.0.0.1\nosuch\a','\\127.0.0.1\NOSUCH\A\'"
+        RunWrapped 'scan-large-items.ps1' "$nwTwo -MinSizeMB 1" | Out-Null; $o = (RunWrapped 'scan-git-projects.ps1' $nwTwo).Output; RunWrapped 'scan-dev-artifacts.ps1' "$nwTwo -ClaudeTempDir '$nwNone' -CodexDirs '$nwNone' -SkipAppCaches" | Out-Null
+        $sk = @((Read-PccJson (Join-Path $s2 'git-projects.json')).scope.skippedRoots)
+        $nwCnt = @(@((Read-PccJson (Join-Path $s2 'large-items.json')).skippedRoots).Count, $sk.Count, @((Read-PccJson (Join-Path $s2 'dev-artifacts.json')).skippedPaths).Count) -join ','
+        Assert ($nwCnt -eq '1,1,1') "被拒絕的 -Roots 重複給時只列一次（large-items,git-projects,dev-artifacts：$nwCnt）"
+        Assert ($o -match '不在本機固定磁碟上' -and $o -match 'not an absolute path on a drive letter' -and $sk[0].Reason -eq 'not-local' -and (@($sk[0].PSObject.Properties.Name) -join ',') -eq 'Path,Reason') 'scan-git-projects 的文字寫出略過的真正原因'
         # -Roots 直接指到裡面：說明為何沒掃，不改掃別的地方
         foreach ($p in ($nwC + '\'), "\\?\$nwLayer", (Join-Path $nw 'j-layer')) {
             $s2 = Join-Path $work ('nw-root-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); $o = Run 'scan-large-items.ps1' @('-SessionDir', $s2, '-Roots', $p, '-MinSizeMB', '1', '-ExcludePattern', 'pcc-no-match')
@@ -1070,6 +1082,19 @@ try {
             $o = (Run $n (@('-SessionDir', $nwSession, '-Path', $p) + $(if ($ap) { '-Apply' }))) -replace '\s'
             Assert ($o -match '拒絕清理這個位置' -and $o -match $nwMark -and (Test-Path -LiteralPath (Join-Path $nwLayer 'layer-big.vhdx'))) "$n$(if ($ap) { ' -Apply' }) 拒絕 $($p.Substring(0, 4))...\$(Split-Path $p -Leaf)"
         } } }
+        # 路徑超過 260 字：junction 本身 245 字，走到 Containers 時 264 字。先看判斷本身，再看兩支清理腳本加 -Apply 後裡面的舊檔還在
+        $nwLpC = Join-Path $nw 'lp\Microsoft\Windows\Containers'; $nwMore += $nwLpC; $nwLf = Join-Path $nwLpC 'L\old.bin'; New-Item -ItemType Directory -Path (Join-Path $nwLpC 'L') -Force | Out-Null
+        $nwLd = Join-Path $nw ('d' * 60); $nwLd = Join-Path $nwLd ('e' * (245 - $nwLd.Length - 1 - 41)); New-Item -ItemType Directory -Path $nwLd -Force | Out-Null
+        $nwLj = Join-Path $nwLd ('j' * 40); cmd /c mklink /J $nwLj (Join-Path $nw 'lp\Microsoft') | Out-Null
+        try {
+            [IO.File]::WriteAllText($nwLf, 'x'); $w = Invoke-PccWalk -Root $nwLj
+            Assert ($nwLj.Length -eq 245 -and (Test-PccNoWalkDir "$nwLj\Windows\Containers") -and -not (Test-PccNoWalkDir "$nwLj\Windows") -and $w.NotEntered.Count -eq 1 -and $w.Files -eq 0) '路徑超過 260 字時也認得出容器資料'
+            foreach ($n in 'clean-old-files.ps1', 'clear-folder.ps1') { foreach ($p in $nwLj, "\\?\$nwLj") {
+                New-Item -ItemType Directory -Path (Split-Path $nwLf -Parent) -Force | Out-Null; [IO.File]::WriteAllText($nwLf, 'x'); (Get-Item -LiteralPath $nwLf).LastWriteTime = (Get-Date).AddDays(-30)
+                Run $n @('-SessionDir', (Join-Path $work 'nw-long'), '-Path', $p, '-Apply') | Out-Null
+                Assert (Test-Path -LiteralPath $nwLf) "$n -Apply 從$(if ($p -ne $nwLj) { ' \\?\ 開頭的' })長路徑走到容器資料時，不刪除裡面的檔案"
+            } }
+        } finally { [IO.Directory]::Delete($nwLj, $false) }
         $o = Run 'clean-old-files.ps1' @('-SessionDir', $nwSession, '-Path', $nwPd)
         Assert ($o -match '符合條件：1 個檔案' -and $o -match $nwMark) 'clean-old-files 從上層清理時不進入，並說明'
         $o = (Run 'organize-plan.ps1' @('-SessionDir', $nwSession, '-Root', $nwC, '-AllowUnsafeRoot')) -replace '\s'; Assert ($o -match '不能整理這個位置' -and $o -match $nwMark) 'organize-plan 拒絕，-AllowUnsafeRoot 也不放寬'

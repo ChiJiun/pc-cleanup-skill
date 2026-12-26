@@ -81,7 +81,17 @@ function Test-PccNoWalkPath([string]$Path) {
 }
 function Test-PccNoWalkDir([string]$Path) {
     # 走訪時用：字面不符合時再看實際位置（起點可能經由 junction 或短檔名落在裡面）。只開啟這個資料夾本身取得路徑，不列舉
-    (Test-PccNoWalkPath $Path) -or (Test-PccNoWalkPath (Get-PccFinalPath $Path))
+    if (Test-PccNoWalkPath $Path) { return $true }
+    $final = Get-PccFinalPath $Path
+    if (-not $final) {
+        # 超過 260 字的路徑要加 \\?\ 才打得開。只在這裡重試，不改 Get-PccFinalPath：其他呼叫者把 $null 當成「無法確認」而拒絕，不能因此放寬
+        $p = $Path.Replace('/', '\')
+        $lit = if ($p -match '^\\\\[?.]\\') { '\\?\' + $p.Substring(4) } elseif ($p.StartsWith('\\')) { '\\?\UNC\' + $p.Substring(2) } else { '\\?\' + $p }
+        $final = Get-PccFinalPath $lit
+        # 還是確認不了時，名稱是 Containers 就當成容器資料，不進入
+        if (-not $final) { return ($p.TrimEnd('\') -match '\\Containers$') }
+    }
+    Test-PccNoWalkPath $final
 }
 function Test-PccNoWalkArg([string]$Path) {
     # 使用者或呼叫端指定的路徑：逐段檢查（見 Get-PccUnsafePathReason），不會開啟 Containers 裡面的任何項目
@@ -114,7 +124,12 @@ $script:PccNoWalkCs = @'
                 return n == 0 || n >= sb.Capacity ? "" : sb.ToString();
             } finally { CloseHandle(h); }
         }
-        public static bool Hit(string p) { return Match(p) || Match(Final(p)); }
+        // 解析不出實際位置時，名稱是 Containers 就當成容器資料，不進入（和 Test-PccNoWalkDir 相同）
+        public static bool Hit(string p) {
+            if (Match(p)) return true;
+            string f = Final(p);
+            return f.Length > 0 ? Match(f) : p.Replace('/', '\\').TrimEnd('\\').EndsWith(@"\Containers", StringComparison.OrdinalIgnoreCase);
+        }
         public static bool HitChild(string name, string full) { return name.Equals("Containers", StringComparison.OrdinalIgnoreCase) && Hit(full); }
     }
 '@
@@ -897,7 +912,7 @@ function Get-PccGitDefaultRoots {
     foreach ($c in $cand) {
         # 先確認是本機固定磁碟上的路徑（白名單），才去開啟它
         $why = Get-PccUnsafePathReason $c
-        if ($why) { $skipped.Add([pscustomobject]@{ Path = $c; Reason = (Get-PccSkipCode $why) }); continue }
+        if ($why) { $skipped.Add([pscustomobject]@{ Path = $c; Reason = (Get-PccSkipCode $why); Detail = $why }); continue }
         if (-not (Test-Path -LiteralPath $c -PathType Container)) { continue }
         $real = Resolve-PccRealPath $c
         if (-not $real) { continue }
@@ -1003,8 +1018,8 @@ function Get-PccSkipCode([string]$Reason) {
     if ($Reason -eq $script:PccNoWalkReason) { 'container-layers' } else { 'not-local' }
 }
 function Get-PccSkipText([string]$Reason) {
-    # 代碼是 not-local 時給使用者看的說明：讀不到資料夾或連結時只是「確認不了」，不能說成不在本機
-    if ($Reason -match '(^|: )could not read |link target could not be read') { Msg '無法確認實際位置，所以不掃' 'not scanned because its real location could not be confirmed' }
+    # 代碼是 not-local 時給使用者看的說明：讀不到資料夾、連結或磁碟資訊時只是「確認不了」，不能說成不在本機
+    if ($Reason -match '(^|: |\()could not (read |be (checked|queried))|link target could not be read') { Msg '無法確認實際位置，所以不掃' 'not scanned because its real location could not be confirmed' }
     else { Msg '不在本機固定磁碟上，或路徑上的連結指到別處' 'not on a local fixed drive, or a link on the path leads elsewhere' }
 }
 function Test-PccSkipListed($List, [string]$Path) {
