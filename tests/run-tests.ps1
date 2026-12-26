@@ -2065,7 +2065,8 @@ try {
 
         # ---- 不能遺失資料：走完整流程，檢查「執行前存在的每一種內容，執行後至少還有一份」 ----
         # 內容用雜湊比對，不管檔案在哪個位置。成功（結束代碼 0）時不能有殘留，失敗時不能印成功
-        function Contents { $h = @{}; foreach ($r in $rlHome, $rlDst) { foreach ($f in [IO.Directory]::GetFiles($r, '*', 'AllDirectories')) { if ($f -notlike '*.pcc-relocate.json') { $h[(Get-PccFileSha256 $f)] = $f } } }; $h }
+        # AppData 不算：PowerShell 7 會在假的使用者資料夾裡寫自己的啟動快取
+        function Contents { $h = @{}; foreach ($r in $rlHome, $rlDst) { foreach ($f in [IO.Directory]::GetFiles($r, '*', 'AllDirectories')) { if (-not $f.StartsWith("$rlHome\AppData\") -and $f -notlike '*.pcc-relocate.json') { $h[(Get-PccFileSha256 $f)] = $f } } }; $h }
         function Lost($Before) { $now = Contents; @($Before.Keys | Where-Object { -not $now.ContainsKey($_) } | ForEach-Object { Split-Path $Before[$_] -Leaf }) }
         function Leftover([string]$Name) { @(Get-ChildItem -LiteralPath $rlHome, $rlDst -Force | Where-Object { $_.Name -like "$Name.pcc-*" }).Count }
         function Small([string]$Name) {
