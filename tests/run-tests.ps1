@@ -73,6 +73,7 @@ try {
     Write-Host '== 版本號一致 =='
     $versions = [ordered]@{
         'common.ps1'      = $script:PccVersion
+        'pcclib'          = $(if ((Get-Content -LiteralPath (Join-Path $repo 'skills\pc-cleanup\scripts\unix\pcclib\__init__.py') -Raw) -match '(?m)^VERSION\s*=\s*"([^"]+)"') { $Matches[1] })
         'plugin.json'     = (Read-PccJson (Join-Path $repo '.claude-plugin\plugin.json')).version
         'package.json'    = (Read-PccJson (Join-Path $repo 'app\package.json')).version
         'tauri.conf.json' = (Read-PccJson (Join-Path $repo 'app\src-tauri\tauri.conf.json')).version
