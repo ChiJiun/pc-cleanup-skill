@@ -17,6 +17,7 @@ $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason；路徑本身是 junction 時也檢查它指向的位置）
 $unsafe = Get-PccTargetUnsafeReason $Path 'Delete'
 if ($unsafe) { throw (Msg "拒絕清理這個位置：$Path（$unsafe）。這支腳本只用在暫存檔與快取資料夾，不能用在系統、程式或個人資料夾。" "Refusing to clean this location: $Path ($unsafe). This script is only for temp and cache folders, not system, program or personal folders.") }
+if ($Apply) { Assert-PccLogWritable $SessionDir }
 if (-not $Label) { $Label = $Path }
 $running = Get-PccRunningProcesses $ProcessNames
 $stats = Get-PccDirStats $Path

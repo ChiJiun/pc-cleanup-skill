@@ -36,7 +36,7 @@ $script:PccLang = Get-PccLang -Lang $(if (Test-Path variable:Lang) { $Lang }) -S
 
 function Get-PccSessionDir {
     param([string]$SessionDir)
-    if (-not $SessionDir) { throw (Msg '需要 -SessionDir。請先執行 new-session.ps1 取得工作階段資料夾。' '-SessionDir is required. Run new-session.ps1 first to create a session folder.') }
+    if ([string]::IsNullOrWhiteSpace($SessionDir)) { throw (Msg '需要 -SessionDir。請先執行 new-session.ps1 取得工作階段資料夾。' '-SessionDir is required. Run new-session.ps1 first to create a session folder.') }
     if (-not (Test-Path -LiteralPath $SessionDir)) { New-Item -ItemType Directory -Path $SessionDir -Force | Out-Null }
     (Resolve-Path -LiteralPath $SessionDir).ProviderPath
 }
@@ -354,6 +354,31 @@ function Write-PccAction {
     $line = ($entry | ConvertTo-Json -Compress -Depth 4)
     $file = Join-Path $SessionDir 'actions.jsonl'
     [System.IO.File]::AppendAllText($file, $line + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Assert-PccLogWritable {
+    # 加了 -Apply、真的要刪除或搬移之前呼叫：確認紀錄寫得進去，否則丟出例外。沒有紀錄就不動手。
+    param([string]$SessionDir)
+    $why = $null
+    if ([string]::IsNullOrWhiteSpace($SessionDir) -or -not [System.IO.Directory]::Exists($SessionDir)) {
+        $why = Msg '工作階段資料夾不存在，或不是資料夾' 'the session folder does not exist or is not a folder'
+    } else {
+        $file = Join-Path $SessionDir 'actions.jsonl'
+        try {
+            # 明細檔與整理紀錄也寫在這裡，所以先確認能新增檔案；關閉時自動刪除，不留下東西
+            $probe = Join-Path $SessionDir ('pcc-write-test-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+            (New-Object System.IO.FileStream($probe, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)).Dispose()
+            # GetAttributes 看的是連結本身，指向的位置不存在時也讀得到
+            $attr = try { [System.IO.File]::GetAttributes($file) } catch [System.IO.FileNotFoundException] { $null }
+            if ($null -ne $attr) {
+                if ($attr -band [System.IO.FileAttributes]::Directory) { $why = Msg 'actions.jsonl 是資料夾，不是檔案' 'actions.jsonl is a folder, not a file' }
+                elseif (($attr -band [System.IO.FileAttributes]::ReparsePoint) -and (Get-PccLinkTarget $file)) { $why = Msg 'actions.jsonl 是連結' 'actions.jsonl is a link' }
+                # 和 Write-PccAction 的 AppendAllText 用相同的方式開啟
+                else { (New-Object System.IO.FileStream($file, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)).Dispose() }
+            }
+        } catch { $why = $_.Exception.GetBaseException().Message }
+    }
+    if ($why) { throw (Msg "紀錄寫不進去，所以沒有執行，什麼都沒有改動：$SessionDir（$why）" "The log cannot be written, so nothing was changed: $SessionDir ($why)") }
 }
 
 function Read-PccActions {
