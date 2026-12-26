@@ -6,7 +6,7 @@ import type { TFunc } from "./i18n";
 /** 清理舊檔時的天數門檻 */
 export const OLDER_THAN_DAYS = 7;
 
-export type RunStatus = "pending" | "running" | "ok" | "failed" | "cancelled" | "skipped";
+export type RunStatus = "pending" | "running" | "ok" | "partial" | "failed" | "cancelled" | "skipped";
 
 export interface ItemRun {
   status: RunStatus;
@@ -14,9 +14,13 @@ export interface ItemRun {
   error?: string;
 }
 
+/** 可能已經處理了一部分的結果：不能顯示成完成，也不能讓人以為什麼都沒做 */
+const PARTIAL_OUTCOMES = ["incomplete", "interrupted", "killed"];
+
 export function runStatusOf(r: ToolResult): RunStatus {
   if (r.cancelled) return "cancelled";
-  return r.ok ? "ok" : "failed";
+  if (r.ok) return "ok";
+  return r.outcome && PARTIAL_OUTCOMES.includes(r.outcome) ? "partial" : "failed";
 }
 
 /** 腳本有回報錯誤（ok 是 true 時也可能有）時的提示文字；沒有錯誤時是 null */
@@ -84,7 +88,7 @@ export function parseTargets(data: unknown): CleanupTargets | null {
         Files: num(t.Files),
         Risk: t.Risk === "A" ? "A" : "B",
         Method: str(t.Method),
-        Action: t.Action === "clear-folder" || t.Action === "clean-old-files" ? t.Action : "manual",
+        Action: t.Action === "clear-folder" || t.Action === "clean-old-files" || t.Action === "trash" ? t.Action : "manual",
         Procs: asArray<unknown>(t.Procs).map(str).filter(Boolean),
         RunningApps: asArray<unknown>(t.RunningApps).map(str).filter(Boolean),
       }),

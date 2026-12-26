@@ -24,6 +24,7 @@ function target(over: Partial<CleanupTarget> = {}): CleanupTarget {
 describe("isSelectable：只有 A 類、可自動清理、相關程式沒在執行的項目能勾選", () => {
   it("A 類 clear-folder 可以勾選", () => expect(isSelectable(target())).toBe(true));
   it("B 類不能勾選", () => expect(isSelectable(target({ Risk: "B" }))).toBe(false));
+  it("移到垃圾桶的項目不能勾選（清理精靈不做這個動作）", () => expect(isSelectable(target({ Action: "trash" }))).toBe(false));
   it("manual 不能勾選", () => expect(isSelectable(target({ Action: "manual" }))).toBe(false));
   it("相關程式執行中不能勾選", () => expect(isSelectable(target({ RunningApps: ["chrome"] }))).toBe(false));
   it("clean-old-files 可以勾選", () => expect(isSelectable(target({ Action: "clean-old-files" }))).toBe(true));
@@ -49,6 +50,10 @@ describe("清理參數", () => {
     expect(runStatusOf({ ok: true, cancelled: true } as never)).toBe("cancelled");
     expect(runStatusOf({ ok: true } as never)).toBe("ok");
     expect(runStatusOf({ ok: false } as never)).toBe("failed");
+    // 部分完成、被中斷：不是完成，也不是單純的失敗
+    for (const outcome of ["incomplete", "interrupted", "killed"]) expect(runStatusOf({ ok: false, outcome } as never)).toBe("partial");
+    for (const outcome of ["refused", "busy", "failed"]) expect(runStatusOf({ ok: false, outcome } as never)).toBe("failed");
+    expect(runStatusOf({ ok: false, cancelled: true, outcome: "not-confirmed" } as never)).toBe("cancelled");
   });
 });
 

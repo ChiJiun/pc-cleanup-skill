@@ -1,10 +1,11 @@
 // 主畫面：左側導覽 + 四個分頁。分頁切換時只隱藏不卸載，掃描結果與對話不會因為切頁而消失。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import "./App.css";
-import type { ProviderId, ProviderPreset, Settings as SettingsT } from "./api";
+import type { AppInfo, ProviderId, ProviderPreset, Settings as SettingsT } from "./api";
 import { api, isUsingMock } from "./backend";
 import { ErrorBanner } from "./components/common";
 import { IconBroom, IconChat, IconInfo, IconSettings, IconWizard } from "./components/Icons";
+import { PythonHelp, needsPython } from "./components/PythonHelp";
 import { errorText } from "./format";
 import { useI18n, type MsgKey } from "./i18n";
 import { About } from "./pages/About";
@@ -23,11 +24,15 @@ const NAV: { id: Page; label: MsgKey; icon: () => ReactNode }[] = [
 
 interface Props {
   initialSettings: SettingsT | null;
+  /** Windows 不在啟動時取得，值是 null */
+  initialInfo: AppInfo | null;
   initialError: string | null;
 }
 
-export default function App({ initialSettings, initialError }: Props) {
-  const { t } = useI18n();
+export default function App({ initialSettings, initialInfo, initialError }: Props) {
+  const { t, platform } = useI18n();
+  const [info, setInfo] = useState<AppInfo | null>(initialInfo);
+  const noPython = needsPython(info);
   const [page, setPage] = useState<Page>("wizard");
   const [settings, setSettings] = useState<SettingsT | null>(initialSettings);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
@@ -80,10 +85,11 @@ export default function App({ initialSettings, initialError }: Props) {
 
       <main className="content">
         <ErrorBanner message={error} onClose={() => setError(null)} />
-        <div hidden={page !== "wizard"}>
-          <Wizard />
+        {noPython && (page === "wizard" || page === "chat") && <PythonHelp onChecked={setInfo} />}
+        <div hidden={page !== "wizard" || noPython}>
+          <Wizard canOrganize={info ? info.tools.includes("organize_plan") : platform === "windows"} />
         </div>
-        <div hidden={page !== "chat"} className="fill">
+        <div hidden={page !== "chat" || noPython} className="fill">
           <Chat settings={settings} presets={presets} hasKey={hasKey} onGoSettings={() => setPage("settings")} />
         </div>
         <div hidden={page !== "settings"}>

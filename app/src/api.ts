@@ -1,7 +1,8 @@
 // 前端與 Rust 後端之間的合約。所有 Tauri command 都經過這裡，前端元件不要直接呼叫 invoke。
-// 安全設計：任何會改動電腦的動作（apply = true）一律由後端跳出 Windows 原生確認視窗，
+// 安全設計：任何會改動電腦的動作（apply = true）一律由後端跳出作業系統的原生確認視窗，
 // 使用者按「確定」才會執行；前端與 AI 都無法略過這一關。
 import { invoke } from "@tauri-apps/api/core";
+import type { Platform } from "./platform";
 
 export type Lang = "zh-TW" | "en";
 
@@ -10,6 +11,11 @@ export interface AppInfo {
   scriptsDir: string;
   sessionsRoot: string;
   lang: Lang;
+  platform: Platform;
+  /** 這個平台提供的工具 */
+  tools: ToolName[];
+  /** 執行腳本需要的 Python；Windows 用 PowerShell，值是 null */
+  python: { found: boolean; path: string | null; version: string | null } | null;
   isAdmin: boolean;
   exePath: string;
   currentSession: string | null;
@@ -18,8 +24,10 @@ export interface AppInfo {
 /** 腳本執行結果。data 是腳本寫出的 JSON（依工具不同，見下方各型別），沒有時為 null。 */
 export interface ToolResult {
   ok: boolean;
-  /** 使用者在確認視窗按了取消 */
+  /** 使用者在確認視窗按了取消，或沒有取得確認（見 outcome） */
   cancelled: boolean;
+  /** 沒有成功時的分類，只有 Linux、macOS 會有：cancelled、not-confirmed、incomplete、refused、busy、interrupted、killed、failed */
+  outcome?: string;
   exitCode: number;
   /** output 裡以 "ERROR: " 開頭的行數；ok 是 true 時也可能大於 0，代表結果可能不完整或不正確 */
   errorLines: number;
@@ -44,6 +52,7 @@ export type ToolName =
   | "measure_free"
   | "clear_folder"
   | "clean_old_files"
+  | "move_to_trash"
   | "organize_plan"
   | "organize_apply"
   | "organize_undo"
@@ -68,8 +77,8 @@ export interface CleanupTarget {
   Files: number;
   Risk: "A" | "B";
   Method: string;
-  /** 後端判斷可用的清理方式：clear-folder、clean-old-files，或 manual（只能手動處理） */
-  Action: "clear-folder" | "clean-old-files" | "manual";
+  /** 後端判斷可用的清理方式：clear-folder、clean-old-files、trash（移到垃圾桶，只有 Linux、macOS），或 manual（只能手動處理） */
+  Action: "clear-folder" | "clean-old-files" | "trash" | "manual";
   /** 清理前要先關閉的程式（傳給 clear_folder 的 processNames） */
   Procs: string[];
   RunningApps: string[];
@@ -176,7 +185,7 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   providerPresets: () => invoke<ProviderPreset[]>("provider_presets"),
-  /** API key 存在 Windows 認證管理員，前端拿不回明文，只能知道有沒有設定。 */
+  /** API key 存在作業系統的憑證儲存區（Windows 認證管理員、macOS 鑰匙圈、Linux Secret Service），前端拿不回明文，只能知道有沒有設定。 */
   setApiKey: (provider: ProviderId, key: string) => invoke<void>("set_api_key", { provider, key }),
   hasApiKey: (provider: ProviderId) => invoke<boolean>("has_api_key", { provider }),
   deleteApiKey: (provider: ProviderId) => invoke<void>("delete_api_key", { provider }),

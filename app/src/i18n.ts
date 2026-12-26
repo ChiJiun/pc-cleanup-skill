@@ -1,7 +1,10 @@
 // 簡易 i18n：字典 + React context。所有 UI 文字都要同時有 zh-TW 與 en。
 // 新增文字時先加到 zh，en 的型別是 Record<MsgKey, string>，漏翻譯會在 tsc 時報錯。
+// 這裡是 Windows 的文字；Linux、macOS 不同的部分在 i18nPlatform.ts。
 import { createContext, createElement, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 import type { Lang, ToolName } from "./api";
+import { PLATFORM_TEXT } from "./i18nPlatform";
+import type { Platform } from "./platform";
 
 const zh = {
   "app.name": "PC 清理小幫手",
@@ -26,6 +29,7 @@ const zh = {
   "status.pending": "等待中",
   "status.running": "執行中",
   "status.ok": "完成",
+  "status.partial": "沒有全部完成",
   "status.failed": "失敗",
   "status.cancelled": "已取消",
   "status.skipped": "略過",
@@ -45,6 +49,7 @@ const zh = {
   "tool.measure_free": "量測可用空間",
   "tool.clear_folder": "清空資料夾",
   "tool.clean_old_files": "清除舊檔",
+  "tool.move_to_trash": "移到垃圾桶",
   "tool.organize_plan": "產生整理計畫",
   "tool.organize_apply": "執行整理",
   "tool.organize_undo": "還原整理",
@@ -97,6 +102,7 @@ const zh = {
   "cleanup.methodOld": "刪除超過 {days} 天的檔案",
   "cleanup.manualOnly": "需要手動處理",
   "cleanup.riskBOnly": "B 類項目，只提供建議",
+  "cleanup.trashHint": "可以請 AI 助理移到垃圾桶，或自己在檔案管理員處理",
   "cleanup.warnA": "A 類項目會直接刪除、不進資源回收筒，刪除後由程式自動重建。",
   "cleanup.notAdmin": "目前不是以系統管理員身分執行，部分系統項目可能無法清理。",
   "cleanup.recycleBinInfo": "資源回收筒目前有 {n} 個項目，共 {size}（請自行決定是否清空）。",
@@ -120,6 +126,7 @@ const zh = {
   "cleanup.execute": "執行清理（{n} 項，約 {size}）",
   "cleanup.running": "清理中，請在跳出的 Windows 確認視窗按「確定」或「取消」…",
   "cleanup.doneSummary": "完成 {ok} 項、已取消 {cancelled} 項、失敗 {failed} 項。",
+  "cleanup.partialSummary": "另有 {n} 項沒有全部完成，請展開該項的輸出查看哪些已經處理。",
   "cleanup.rescanAfter": "重新掃描，查看清理後的大小",
 
   "organize.desc": "依規則把下載資料夾的檔案分類搬移，重複的檔案移到資源回收筒。會先產生計畫讓你預覽。",
@@ -185,7 +192,9 @@ const zh = {
   "chat.toolResult": "結果",
   "chat.toolErrorLines": "{n} 個錯誤",
   "chat.toolCancelledNote": "使用者在確認視窗取消了這個動作。",
+  "chat.toolNotConfirmedNote": "沒有取得使用者確認（確認視窗無法顯示，或沒有人回應），所以沒有執行。",
   "chat.cancelledForModel": "使用者在確認視窗取消了這個動作，沒有執行。",
+  "chat.notConfirmedForModel": "沒有取得使用者確認（確認視窗無法顯示，或沒有人回應），沒有執行。",
   "chat.truncatedForModel": "…（輸出過長，已截斷）",
   "chat.stoppedForModel": "使用者按了停止，這個工具沒有執行。",
   "chat.toolErrorForModel": "工具執行失敗：{error}",
@@ -270,6 +279,14 @@ const zh = {
   "about.sponsor": "贊助",
   "about.sponsorDesc": "如果這個工具對你有幫助，歡迎贊助支持後續開發。",
   "about.sponsorSoon": "贊助管道準備中。",
+
+  "python.title": "需要 Python 3.9 以上",
+  "python.why": "掃描與清理的腳本要用 Python 執行，但在這台電腦上找不到可用的 Python 3.9 以上版本。",
+  "python.install": "請用下面其中一種方式安裝：",
+  "python.commands": "xcode-select --install          （Apple 命令列工具，含 Python；在終端機執行）\nhttps://www.python.org/downloads/macos/  （python.org 的安裝程式）",
+  "python.note": "本程式不會自動安裝任何東西。只會使用系統標準位置的 Python，不使用 pyenv、conda 等安裝在家目錄的版本。",
+  "python.recheck": "安裝好了，重新檢查",
+  "python.stillMissing": "還是找不到 Python 3.9 以上版本。",
 };
 
 export type MsgKey = keyof typeof zh;
@@ -297,6 +314,7 @@ const en: Record<MsgKey, string> = {
   "status.pending": "Waiting",
   "status.running": "Running",
   "status.ok": "Done",
+  "status.partial": "Partly done",
   "status.failed": "Failed",
   "status.cancelled": "Cancelled",
   "status.skipped": "Skipped",
@@ -316,6 +334,7 @@ const en: Record<MsgKey, string> = {
   "tool.measure_free": "Measure free space",
   "tool.clear_folder": "Clear folder",
   "tool.clean_old_files": "Clean old files",
+  "tool.move_to_trash": "Move to Trash",
   "tool.organize_plan": "Plan organization",
   "tool.organize_apply": "Apply organization",
   "tool.organize_undo": "Undo organization",
@@ -368,6 +387,7 @@ const en: Record<MsgKey, string> = {
   "cleanup.methodOld": "Delete files older than {days} days",
   "cleanup.manualOnly": "Manual handling only",
   "cleanup.riskBOnly": "Class B, advice only",
+  "cleanup.trashHint": "Ask the AI assistant to move it to the Trash, or handle it in the file manager",
   "cleanup.warnA": "Class A items are deleted directly (not sent to the Recycle Bin); the apps rebuild them automatically.",
   "cleanup.notAdmin": "Not running as administrator; some system items may not be cleanable.",
   "cleanup.recycleBinInfo": "The Recycle Bin has {n} items, {size} in total (empty it yourself if you wish).",
@@ -391,6 +411,7 @@ const en: Record<MsgKey, string> = {
   "cleanup.execute": "Run cleanup ({n} items, about {size})",
   "cleanup.running": "Cleaning. Press OK or Cancel in the Windows confirmation dialog…",
   "cleanup.doneSummary": "{ok} done, {cancelled} cancelled, {failed} failed.",
+  "cleanup.partialSummary": "{n} more only partly done; open their output to see what was handled.",
   "cleanup.rescanAfter": "Rescan to see sizes after cleanup",
 
   "organize.desc": "Sorts files in your Downloads folder by rule and sends duplicates to the Recycle Bin. A plan is shown for review first.",
@@ -456,7 +477,9 @@ const en: Record<MsgKey, string> = {
   "chat.toolResult": "Result",
   "chat.toolErrorLines": "{n} error(s)",
   "chat.toolCancelledNote": "The user cancelled this action in the confirmation dialog.",
+  "chat.toolNotConfirmedNote": "The user's confirmation was not obtained (the dialog could not be shown, or nobody answered), so it was not run.",
   "chat.cancelledForModel": "The user cancelled this action in the confirmation dialog; it was not run.",
+  "chat.notConfirmedForModel": "The user's confirmation was not obtained (the dialog could not be shown, or nobody answered); it was not run.",
   "chat.truncatedForModel": "…(output truncated)",
   "chat.stoppedForModel": "The user pressed Stop; this tool was not run.",
   "chat.toolErrorForModel": "Tool failed: {error}",
@@ -541,6 +564,14 @@ const en: Record<MsgKey, string> = {
   "about.sponsor": "Support",
   "about.sponsorDesc": "If this tool helps you, please consider supporting its development.",
   "about.sponsorSoon": "Sponsorship options are coming soon.",
+
+  "python.title": "Python 3.9 or later is required",
+  "python.why": "The scan and cleanup scripts run on Python, but no usable Python 3.9 or later was found on this computer.",
+  "python.install": "Install it in one of these ways:",
+  "python.commands": "xcode-select --install          (Apple command line tools, include Python; run it in Terminal)\nhttps://www.python.org/downloads/macos/  (installer from python.org)",
+  "python.note": "This app never installs anything by itself. It only uses Python from standard system locations, not versions in your home folder such as pyenv or conda.",
+  "python.recheck": "Installed; check again",
+  "python.stillMissing": "Python 3.9 or later was still not found.",
 };
 
 const dicts: Record<Lang, Record<MsgKey, string>> = { "zh-TW": zh, en };
@@ -550,8 +581,9 @@ export const MESSAGE_KEYS = Object.keys(zh) as MsgKey[];
 
 export type TFunc = (key: MsgKey, vars?: Record<string, string | number>) => string;
 
-export function translate(lang: Lang, key: MsgKey, vars?: Record<string, string | number>): string {
-  const s = dicts[lang]?.[key] ?? zh[key] ?? key;
+export function translate(lang: Lang, key: MsgKey, vars?: Record<string, string | number>, platform: Platform = "windows"): string {
+  const own = platform === "windows" ? undefined : PLATFORM_TEXT[platform][key];
+  const s = own?.[lang === "en" ? "en" : "zh"] ?? dicts[lang]?.[key] ?? zh[key] ?? key;
   if (!vars) return s;
   return s.replace(/\{(\w+)\}/g, (m, name: string) => (name in vars ? String(vars[name]) : m));
 }
@@ -567,23 +599,25 @@ export function detectLang(): Lang {
 
 interface I18nCtx {
   lang: Lang;
+  platform: Platform;
   setLang: (l: Lang) => void;
   t: TFunc;
 }
 
 const Ctx = createContext<I18nCtx>({
   lang: "zh-TW",
+  platform: "windows",
   setLang: () => {},
   t: (k, v) => translate("zh-TW", k, v),
 });
 
-export function I18nProvider({ initial, children }: { initial: Lang; children: ReactNode }) {
+export function I18nProvider({ initial, platform = "windows", children }: { initial: Lang; platform?: Platform; children: ReactNode }) {
   const [lang, setLangState] = useState<Lang>(initial);
   const setLang = useCallback((l: Lang) => {
     setLangState(l === "en" ? "en" : "zh-TW");
     document.documentElement.lang = l;
   }, []);
-  const value = useMemo<I18nCtx>(() => ({ lang, setLang, t: (k, v) => translate(lang, k, v) }), [lang, setLang]);
+  const value = useMemo<I18nCtx>(() => ({ lang, platform, setLang, t: (k, v) => translate(lang, k, v, platform) }), [lang, platform, setLang]);
   return createElement(Ctx.Provider, { value }, children);
 }
 

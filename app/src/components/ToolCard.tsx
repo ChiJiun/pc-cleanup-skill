@@ -33,7 +33,7 @@ export function ToolCard({ call, run }: { call: ToolCall; run?: ItemRun }) {
       <div className="tool-body">
         <div className="small muted">{t("chat.toolArgs")}</div>
         <pre>{JSON.stringify(call.arguments ?? {}, null, 2)}</pre>
-        {run?.result?.cancelled && <p className="small">{t("chat.toolCancelledNote")}</p>}
+        {run?.result?.cancelled && <p className="small">{t(run.result.outcome === "not-confirmed" ? "chat.toolNotConfirmedNote" : "chat.toolCancelledNote")}</p>}
         <ErrorLinesNote result={run?.result} />
         {summaryLine && (
           <>

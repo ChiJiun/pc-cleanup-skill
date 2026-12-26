@@ -4,6 +4,26 @@ import { MESSAGE_KEYS, translate } from "./i18n";
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
 describe("i18n", () => {
+  it("Linux、macOS 的文字：佔位符和 Windows 相同，而且不出現 Windows 專有的名詞", () => {
+    for (const platform of ["linux", "macos"] as const) {
+      for (const lang of ["zh-TW", "en"] as const) {
+        for (const k of MESSAGE_KEYS) {
+          const s = translate(lang, k, undefined, platform);
+          expect(s.trim(), k).not.toBe("");
+          expect(placeholders(s), k).toEqual(placeholders(translate(lang, k)));
+          // 檔案整理只有 Windows 有，其他平台不會顯示
+          if (!k.startsWith("organize.")) expect(s, `${platform} ${k}`).not.toMatch(/Windows|資源回收筒|Recycle Bin|PowerShell|認證管理員|C 槽|C: drive|\bexe\b/);
+        }
+      }
+    }
+  });
+  it("金鑰存放位置與 Python 安裝方法依平台不同", () => {
+    expect(translate("zh-TW", "settings.keyHint", undefined, "windows")).toContain("Windows 認證管理員");
+    expect(translate("zh-TW", "settings.keyHint", undefined, "macos")).toContain("鑰匙圈");
+    expect(translate("en", "settings.keyHint", undefined, "linux")).toContain("Secret Service");
+    expect(translate("en", "python.commands", undefined, "linux")).toContain("apt install python3");
+    expect(translate("en", "python.commands", undefined, "macos")).toContain("xcode-select --install");
+  });
   it("每則訊息兩種語言都有內容", () => {
     for (const k of MESSAGE_KEYS) {
       expect(translate("zh-TW", k).trim(), k).not.toBe("");

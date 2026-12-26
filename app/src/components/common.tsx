@@ -43,6 +43,7 @@ const STATUS_KEY: Record<RunStatus, MsgKey> = {
   pending: "status.pending",
   running: "status.running",
   ok: "status.ok",
+  partial: "status.partial",
   failed: "status.failed",
   cancelled: "status.cancelled",
   skipped: "status.skipped",

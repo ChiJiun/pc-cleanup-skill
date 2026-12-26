@@ -1,4 +1,4 @@
-// 清理精靈：掃描 → 摘要 → 清理 → 整理下載資料夾（可略過）→ 報告。不需要 AI 也能完整使用。
+// 清理精靈：掃描 → 摘要 → 清理 → 整理下載資料夾（可略過；只有 Windows 有）→ 報告。不需要 AI 也能完整使用。
 import { useEffect, useMemo, useState } from "react";
 import type { CleanupTarget, CleanupTargets, Health, OrganizePlan, Overview, ToolName, ToolResult } from "../api";
 import { api } from "../backend";
@@ -37,7 +37,8 @@ interface ScanStep {
 type CleanPhase = "select" | "previewing" | "preview" | "running" | "done";
 type OrgPhase = "idle" | "planning" | "planned" | "applying" | "done" | "skipped";
 
-export function Wizard() {
+/** canOrganize：這個平台有沒有檔案整理功能；沒有時整段不顯示 */
+export function Wizard({ canOrganize }: { canOrganize: boolean }) {
   const { t } = useI18n();
 
   // ---- 掃描 ----
@@ -130,8 +131,9 @@ export function Wizard() {
       updateStep(tool, { status: "running", startedAt });
       try {
         const r = await api.runTool(tool);
-        updateStep(tool, { status: r.ok ? "ok" : "failed", result: r, finishedAt: Date.now() });
-        if (r.ok) applyScanData(tool, r.data);
+        const status = runStatusOf(r);
+        updateStep(tool, { status, result: r, finishedAt: Date.now() });
+        if (r.ok || (status === "partial" && r.data)) applyScanData(tool, r.data);
         else if (tool === "start_session") aborted = true;
       } catch (e) {
         updateStep(tool, { status: "failed", error: errorText(e), finishedAt: Date.now() });
@@ -205,7 +207,7 @@ export function Wizard() {
       setApplyRuns((p) => ({ ...p, [x.Id]: { status: "running" } }));
       let run: ItemRun;
       try {
-        // apply: true 時後端會跳出 Windows 確認視窗，使用者按取消會回傳 cancelled
+        // apply: true 時後端會跳出原生確認視窗，使用者按取消會回傳 cancelled
         const r = await api.runTool(cleanupTool(x), cleanupArgs(x, true));
         run = { status: runStatusOf(r), result: r };
       } catch (e) {
@@ -217,9 +219,10 @@ export function Wizard() {
   }
 
   const applyCounts = useMemo(() => {
-    const c = { ok: 0, failed: 0, cancelled: 0 };
+    const c = { ok: 0, partial: 0, failed: 0, cancelled: 0 };
     for (const r of Object.values(applyRuns)) {
       if (r.status === "ok") c.ok++;
+      else if (r.status === "partial") c.partial++;
       else if (r.status === "cancelled") c.cancelled++;
       else if (r.status === "failed") c.failed++;
     }
@@ -528,8 +531,9 @@ export function Wizard() {
 
                   {cleanPhase === "done" && (
                     <>
-                      <Notice kind={applyCounts.failed ? "warn" : "ok"}>
+                      <Notice kind={applyCounts.failed || applyCounts.partial ? "warn" : "ok"}>
                         {t("cleanup.doneSummary", applyCounts)}
+                        {applyCounts.partial > 0 && <div>{t("cleanup.partialSummary", { n: applyCounts.partial })}</div>}
                       </Notice>
                       <div className="actions">
                         <button type="button" className="btn-primary" disabled={busy} onClick={rescanTargets}>
@@ -547,8 +551,8 @@ export function Wizard() {
         </section>
       )}
 
-      {/* 4. 整理下載資料夾 */}
-      {ready && (
+      {/* 4. 整理下載資料夾（只有 Windows 有） */}
+      {ready && canOrganize && (
         <section className="card">
           <h2>
             <span className="step-no">4</span>
@@ -641,7 +645,7 @@ export function Wizard() {
       {ready && (
         <section className="card">
           <h2>
-            <span className="step-no">5</span>
+            <span className="step-no">{canOrganize ? 5 : 4}</span>
             {t("wizard.reportTitle")}
           </h2>
           <p className="muted">{t("report.desc")}</p>

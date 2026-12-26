@@ -30,7 +30,11 @@ jobs:
           Get-ChildItem -Recurse -Include *.json | Where-Object { $_.FullName -notmatch '\\app\\' } | ForEach-Object { Get-Content $_ -Raw | ConvertFrom-Json | Out-Null; "OK $($_.Name)" }
 
   app:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
     defaults:
       run:
         working-directory: app
@@ -48,12 +52,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: app/src-tauri
+      # 套件清單來自 https://v2.tauri.app/start/prerequisites/ ；libdbus-1-dev 給金鑰儲存（Secret Service）用，xvfb 給確認視窗的測試用
+      - name: 安裝 Tauri 需要的系統套件（Linux）
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev xvfb
       - name: 安裝前端相依套件
         run: pnpm install --frozen-lockfile
       - name: 建置前端（tsc + vite）
         run: pnpm build
       - name: 前端單元測試（vitest）
         run: pnpm test
-      - name: Rust 單元測試
+      - name: Rust 單元測試與整合測試
+        if: runner.os != 'Linux'
         working-directory: app/src-tauri
         run: cargo test --locked
+      # 確認視窗的測試要有圖形環境才會真的把視窗開起來（沒有人按，只測拒絕與逾時）
+      - name: Rust 單元測試與整合測試（Linux，虛擬螢幕）
+        if: runner.os == 'Linux'
+        working-directory: app/src-tauri
+        run: xvfb-run -a cargo test --locked

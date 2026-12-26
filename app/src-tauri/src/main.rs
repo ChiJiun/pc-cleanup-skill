@@ -3,6 +3,9 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = pc_cleanup_lib::confirm_dialog_helper(&args) {
+        std::process::exit(code);
+    }
     if let Some(pos) = args.iter().position(|a| a == "--cli") {
         // pc-cleanup.exe --cli ...：命令列模式，輸出 JSON，不開視窗。
         // release 版是視窗程式，PowerShell 直接呼叫時拿不到結束代碼，agent 請改用主控台版 pc-cleanup-cli.exe。

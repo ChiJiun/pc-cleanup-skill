@@ -1,13 +1,14 @@
 //! `pc-cleanup.exe --mcp`：以 stdio 提供 MCP server，讓 Claude Desktop、Claude Code、Codex、Cursor、VS Code 等用戶端呼叫清理工具。
 //! - stdout 只能輸出 JSON-RPC 訊息（每行一則）；腳本輸出都由 scripts::run 收集，不會直接流到 stdout。
 //! - 工具清單直接取自 tools::specs()，和桌面版、內建 AI 共用，新增的工具會自動出現。
-//! - 會改動電腦的動作一樣會跳出 Windows 確認視窗（在 tools::run_tool 裡強制）。
+//! - 會改動電腦的動作一樣會跳出原生確認視窗（在 tools::run_tool 裡強制）。
 //! - tools/call 在背景執行緒依序執行，讀取迴圈可以繼續回應 ping 與取消通知；
 //!   用戶端有給 progressToken 時，長時間工具每隔一段時間送出 notifications/progress。
 //! - 只實作以 initialize 交握的協定版本（2025-11-25 以前）。新式（2026-07-28 起）用戶端會先送 server/discover，
 //!   這裡不論是否已 initialize 都回 -32601（method not found），依規格它們會改用 initialize。
 
 use crate::confirm::Origin;
+use crate::platform::APP_NAME;
 use crate::tools::{self, Core, ToolResult};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -27,14 +28,6 @@ const MAX_DATA_CHARS: usize = 20_000;
 
 /// 新式用戶端的探測方法；本 server 不支援，固定回 method not found
 const DISCOVER: &str = "server/discover";
-
-fn instructions(lang: &str) -> &'static str {
-    if lang == "en" {
-        "Windows PC Cleanup tools. Look, then ask, then act: scan with read-only tools first, explain findings to the user, and only call tools with apply=true after the user agrees. Every apply=true call shows a Windows confirmation dialog on this PC; if the user cancels, do not retry or work around it. clear_folder/clean_old_files only accept items from scan_cleanup_targets. Never open personal sensitive files. scan_large_items, scan_installed_apps, scan_dev_artifacts, scan_app_data and health_check can take several minutes; tell the user before calling them. scan_git_projects never runs git, so it cannot tell whether a repository is pushed; tell the user to check that themselves. Results contain local paths and are returned unredacted."
-    } else {
-        "Windows 電腦清理工具。先看、後問、再動：先用唯讀工具掃描並向使用者說明，使用者同意後才用 apply=true。每個 apply=true 都會在這台電腦跳出 Windows 確認視窗；使用者取消時不要重試或繞過。clear_folder／clean_old_files 只接受 scan_cleanup_targets 列出的項目。不要開啟個人敏感檔案。scan_large_items、scan_installed_apps、scan_dev_artifacts、scan_app_data、health_check 可能要數分鐘，呼叫前先告訴使用者。scan_git_projects 不執行 git，無法判斷專案是否已推送，要請使用者自行確認。結果含本機路徑，不會遮蔽。"
-    }
-}
 
 fn negotiate(requested: Option<&str>) -> &'static str {
     SUPPORTED_PROTOCOLS.iter().copied().find(|v| Some(*v) == requested).unwrap_or(SUPPORTED_PROTOCOLS[0])
@@ -96,7 +89,11 @@ fn tool_result(r: &ToolResult, zh: bool) -> Value {
             text.push_str(&format!("\n[data truncated: showing the first {MAX_DATA_CHARS} of {} characters; the full result is in the session folder]", full.chars().count()));
         }
     }
-    json!({ "content": [{ "type": "text", "text": text }], "isError": !r.ok, "_meta": { "errorLines": r.error_lines } })
+    let mut out = json!({ "content": [{ "type": "text", "text": text }], "isError": !r.ok, "_meta": { "errorLines": r.error_lines } });
+    if let Some(o) = r.outcome {
+        out["_meta"]["outcome"] = o.into();
+    }
+    out
 }
 
 /// 執行工具，回傳 MCP 的 CallToolResult。工具本身的錯誤用 isError 表示（不是 JSON-RPC 錯誤）。
@@ -223,8 +220,8 @@ impl Server {
                     json!({
                         "protocolVersion": negotiate(params.get("protocolVersion").and_then(|v| v.as_str())),
                         "capabilities": { "tools": { "listChanged": false } },
-                        "serverInfo": { "name": "windows-pc-cleanup", "title": "Windows PC Cleanup", "version": env!("CARGO_PKG_VERSION") },
-                        "instructions": instructions(&lang),
+                        "serverInfo": { "name": "windows-pc-cleanup", "title": APP_NAME, "version": env!("CARGO_PKG_VERSION") },
+                        "instructions": tools::mcp_instructions(&lang),
                     }),
                 ))
             }
@@ -351,7 +348,7 @@ pub fn serve(core: Core) {
             }
             server.handle_line(&line, &tx);
         }
-        // 用戶端關閉 stdin：不再執行排隊中的工具；執行中的工具（PowerShell 子程序）跑完後結束
+        // 用戶端關閉 stdin：不再執行排隊中的工具；執行中的工具（腳本子程序）跑完後結束
         server.closing.store(true, Ordering::SeqCst);
         drop(tx);
     });
@@ -486,7 +483,11 @@ mod tests {
         assert_eq!(get("clear_folder")["annotations"]["destructiveHint"], true);
         assert_eq!(get("clear_folder")["annotations"]["readOnlyHint"], false);
         assert_eq!(get("scan_overview")["annotations"]["readOnlyHint"], true);
-        for n in ["scan_git_projects", "scan_app_data", "scan_dev_artifacts", "scan_memory"] {
+        #[cfg(windows)]
+        let extra = ["scan_git_projects", "scan_app_data"];
+        #[cfg(unix)]
+        let extra = ["scan_startup", "health_check"];
+        for n in extra.into_iter().chain(["scan_dev_artifacts", "scan_memory"]) {
             assert_eq!(get(n)["annotations"]["readOnlyHint"], true, "{n}");
             assert!(get(n)["annotations"].get("destructiveHint").is_none(), "{n}");
             assert!(get(n)["inputSchema"]["properties"].get("apply").is_none(), "{n}");
@@ -500,7 +501,7 @@ mod tests {
             assert_eq!(a["readOnlyHint"], !mutating && name != "log_action", "{name}");
             assert_eq!(a.get("destructiveHint").and_then(Value::as_bool), if mutating { Some(true) } else if name == "log_action" { Some(false) } else { None }, "{name}");
         }
-        assert_eq!(list.len(), 20);
+        assert_eq!(list.len(), if cfg!(windows) { 20 } else { 15 });
     }
 
     #[test]
@@ -522,6 +523,17 @@ mod tests {
         assert_eq!(tool_result(&result(false, 1), false)["isError"], true);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unfinished_results_are_errors_with_an_outcome() {
+        let r = tool_result(&ToolResult { exit_code: 1, outcome: Some("incomplete"), output: "x".into(), ..Default::default() }, false);
+        assert_eq!((&r["isError"], &r["_meta"]["outcome"]), (&json!(true), &json!("incomplete")));
+        let r = call_tool(&Core::new(), "clear_folder", &json!({ "path": "relative/x" }));
+        assert_eq!(r["isError"], true, "{r}");
+        assert!(r.get("_meta").is_none(), "{r}");
+    }
+
+    #[cfg(windows)]
     #[test]
     fn tool_errors_are_reported_as_is_error_results() {
         // 路徑參數在字串檢查就被拒絕（不建立工作階段、不執行任何東西）：回 isError，不是 JSON-RPC 錯誤

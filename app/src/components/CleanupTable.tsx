@@ -78,6 +78,7 @@ export function CleanupTable({ targets, selected, disabled, onToggle, onToggleAl
                   {!can && !running && x.Risk === "A" && x.Action === "manual" && (
                     <div className="small muted">{t("cleanup.manualOnly")}</div>
                   )}
+                  {x.Action === "trash" && <div className="small muted">{t("cleanup.trashHint")}</div>}
                   {!can && x.Risk === "B" && <div className="small muted">{t("cleanup.riskBOnly")}</div>}
                   {x.Method && <div className="small muted pre-wrap">{x.Method}</div>}
                 </td>
