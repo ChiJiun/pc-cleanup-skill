@@ -1805,10 +1805,10 @@ try {
         Assert ($null -ne (Get-PccRelocateDriveReason '1')) '搬移：不存在的磁碟不能當目的地'
 
         # 試跑不改動；沒有測試開關時，同一顆磁碟會被拒絕，而且開關只在 pcc-test-* 暫存資料夾裡有效
-        $t = NewTree '.cargo'; $before = Snap $t; $rootAcl = (Get-Acl -LiteralPath $t).Access.Count
+        $t = NewTree '.elan'; $before = Snap $t; $rootAcl = (Get-Acl -LiteralPath $t).Access.Count
         $go = "-Path '$t' -DestinationParent '$rlDst\nested'"
         $r = RunReloc 'relocate-apply.ps1' $go
-        Assert ($r.Code -eq 0 -and $r.Output -match '試跑模式' -and $r.Output -match '測試模式' -and $r.Output -match 'CARGO_HOME' -and (Snap $t) -eq $before -and -not (Test-Path -LiteralPath "$rlDst\nested") -and -not (LastRecord)) "搬移：試跑不改動任何東西，並提示官方方式（$($r.Code)）"
+        Assert ($r.Code -eq 0 -and $r.Output -match '試跑模式' -and $r.Output -match '測試模式' -and $r.Output -match 'ELAN_HOME' -and (Snap $t) -eq $before -and -not (Test-Path -LiteralPath "$rlDst\nested") -and -not (LastRecord)) "搬移：試跑不改動任何東西，並提示官方方式（$($r.Code)）"
         foreach ($bad in $null, $rlHome, (Split-Path $rlRoot -Parent), "$env:SystemDrive\") {
             $env:PCC_TEST_RELOCATE_ROOT = $bad
             $r = RunReloc 'relocate-apply.ps1' "$go -Apply"
@@ -1818,7 +1818,7 @@ try {
 
         # 完整搬移
         $r = RunReloc 'relocate-apply.ps1' "$go -Apply"
-        $d = "$rlDst\nested\.cargo"; $rec1 = LastRecord; $j = Read-PccJson $rec1
+        $d = "$rlDst\nested\.elan"; $rec1 = LastRecord; $j = Read-PccJson $rec1
         Assert ($r.Code -eq 0 -and (LinkOf $t) -eq $d -and $j.state -eq 'done' -and $j.testMode) "搬移：完成後原位置是指向新位置的 junction（$($r.Code)）$(if ($r.Code) { $r.Output })"
         Assert ((Snap $d) -eq $before -and (Snap $t) -eq $before) '搬移：新位置與經由連結讀到的內容、時間、屬性、替代資料流、權限都和原本相同'
         $l = [PccRelocate]::List($d, $false)

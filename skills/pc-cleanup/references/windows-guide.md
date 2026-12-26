@@ -91,7 +91,7 @@ Scripts: `relocate-scan.ps1`, `relocate-apply.ps1`, `relocate-undo.ps1`. The fol
 | elan (Lean) | `ELAN_HOME` ([Lean](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Managing-Toolchains-with-Elan)) |
 | Maven, Gradle, NuGet | `<localRepository>` in `settings.xml` ([Maven](https://maven.apache.org/guides/mini/guide-configuring-maven.html)), `GRADLE_USER_HOME` ([Gradle](https://docs.gradle.org/current/userguide/directory_layout.html)), `NUGET_PACKAGES` ([NuGet](https://learn.microsoft.com/en-us/nuget/consume-packages/managing-the-global-packages-and-cache-folders)) |
 | Hugging Face, Ollama | `HF_HOME` ([Hugging Face](https://huggingface.co/docs/huggingface_hub/package_reference/environment_variables)), `OLLAMA_MODELS` ([Ollama](https://docs.ollama.com/windows)) |
-| npm, uv, pip | `npm config set cache <path>` ([npm](https://docs.npmjs.com/cli/v11/using-npm/config)), `UV_CACHE_DIR` ([uv](https://docs.astral.sh/uv/reference/environment/)), `PIP_CACHE_DIR` ([pip](https://pip.pypa.io/en/stable/topics/configuration/)) |
+| npm, uv, pip | `npm config set cache <path>` ([npm](https://docs.npmjs.com/cli/v11/using-npm/config)), `UV_CACHE_DIR` ([uv](https://docs.astral.sh/uv/reference/environment/)), `PIP_CACHE_DIR` ([pip](https://pip.pypa.io/en/stable/cli/pip/)) |
 | conda | `pkgs_dirs`, `envs_dirs` in `.condarc` ([conda](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)) |
 | Android emulators | `ANDROID_AVD_HOME` ([Android](https://developer.android.com/tools/variables)) |
 | VirtualBox | Move in VirtualBox Manager, or `VBoxManage movevm` ([VirtualBox](https://docs.oracle.com/en/virtualization/virtualbox/6.0/user/vboxmanage-movevm.html)) |
