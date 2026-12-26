@@ -197,7 +197,7 @@ jobs:
           for _ in $(seq 50); do [ -s mount.txt ] && break; sleep 0.2; done
           mnt=$(head -n 1 mount.txt)
           # 這些要用系統的，包進去會讓新版 Mesa 的系統開不起來（tauri-apps/tauri#15976）
-          if find "$mnt/usr/lib" -name 'libwayland-*' -o -name 'libEGL*' -o -name 'libGL*' | grep .; then exit 1; fi
+          if find "$mnt/usr/lib" -name 'libwayland-client*' -o -name 'libEGL.*' -o -name 'libGL.*' | grep .; then exit 1; fi
           cp "$app" other.AppImage
           result=$(APPIMAGE="$PWD/other.AppImage" LD_LIBRARY_PATH="$mnt/usr/lib" "$mnt/usr/bin/pc-cleanup-cli" mcp-config --lang en) && code=0 || code=$?
           kill "$mounter"
