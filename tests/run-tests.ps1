@@ -123,6 +123,98 @@ try {
     Run 'clear-folder.ps1' @('-SessionDir', $session, '-Path', $cache, '-Apply') | Out-Null
     Assert ((Test-Path $cache) -and -not (Test-Path (Join-Path $cache 'a.tmp'))) '清空內容但保留資料夾'
 
+    Write-Host '== 紀錄寫不進去就不動手 =='
+    $lw = Join-Path $work 'lw'
+    foreach ($d in 's', 'c', 'o', 'm', 'out') { New-Item -ItemType Directory -Path (Join-Path $lw $d) -Force | Out-Null }
+    $lwS = Join-Path $lw 's'; $lwLog = Join-Path $lwS 'actions.jsonl'
+    $lwFiles = @((Join-Path $lw 'c\a.tmp'), (Join-Path $lw 'o\old.tmp'), (Join-Path $lw 'm\doc.txt'), (Join-Path $lw 'out\other.jsonl'))
+    function Reset-LwFiles { foreach ($f in $lwFiles) { [IO.File]::WriteAllText($f, 'x') }; (Get-Item -LiteralPath $lwFiles[1]).LastWriteTime = (Get-Date).AddDays(-30) }
+    Reset-LwFiles
+    $lwPlan = Join-Path $lw 'plan.csv'
+    [pscustomobject]@{ Action = 'Move'; Source = $lwFiles[2]; Dest = (Join-Path $lw 'm\Docs\doc.txt'); Keep = ''; Reason = 'test' } | Export-Csv -LiteralPath $lwPlan -Encoding UTF8 -NoTypeInformation -WarningAction SilentlyContinue
+    $lwCmds = [ordered]@{
+        'clear-folder.ps1'    = @('-Path', (Join-Path $lw 'c'))
+        'clean-old-files.ps1' = @('-Path', (Join-Path $lw 'o'), '-OlderThanDays', '7')
+        'organize-apply.ps1'  = @('-Plan', $lwPlan)
+    }
+    function Test-LogRefused([string]$Label, [string]$Sess, [string]$Expect) {
+        $ErrorActionPreference = 'Continue'
+        foreach ($name in $lwCmds.Keys) {
+            Reset-LwFiles   # 每次重建，前一支腳本壞掉時不會連帶影響後面的結果
+            $o = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) -SessionDir $Sess @($lwCmds[$name]) -Apply 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            # 錯誤訊息會依視窗寬度換行，PowerShell 7 還會加上色碼與「|」：都去掉再比對
+            $flat = $o -replace '\x1b\[[\d;]*m', '' -replace '[\s|]', ''
+            $left = @($lwFiles | Where-Object { Test-Path -LiteralPath $_ }).Count
+            Assert ($code -eq 1 -and $flat -match $Expect -and $left -eq 4 -and [IO.File]::ReadAllText($lwFiles[3]) -eq 'x') "${Label}：$name 拒絕執行，檔案都在（結束代碼 $code、剩 $left 個檔案）"
+        }
+    }
+    Push-Location $lw
+    try {
+        Test-LogRefused '空白的 -SessionDir' ' ' '需要-SessionDir'
+        Test-LogRefused '-SessionDir 是檔案' $lwPlan '紀錄寫不進去'
+        New-Item -ItemType Directory -Path $lwLog | Out-Null
+        try { Test-LogRefused 'actions.jsonl 是資料夾' $lwS '是資料夾，不是檔案' } finally { [IO.Directory]::Delete($lwLog) }
+        New-Item -ItemType Junction -Path $lwLog -Target (Join-Path $lw 'out') | Out-Null
+        try { Test-LogRefused 'actions.jsonl 是 junction' $lwS '紀錄寫不進去' } finally { cmd /c rmdir "$lwLog" }
+        foreach ($t in @(@('連結', $lwFiles[3]), @('斷掉的連結', (Join-Path $lw 'none.jsonl')))) {
+            # Windows PowerShell 5.1 只能對存在的目標建立連結：先建立目標，連結建好後再刪掉
+            $temp = -not (Test-Path -LiteralPath $t[1]); if ($temp) { [IO.File]::WriteAllText($t[1], '') }
+            $made = try { New-Item -ItemType SymbolicLink -Path $lwLog -Target $t[1] -ErrorAction Stop | Out-Null; $true } catch { $false }
+            if ($temp) { [IO.File]::Delete($t[1]) }
+            if (-not $made) { Write-Host "  （略過 actions.jsonl 是$($t[0])：這個環境不能建立符號連結）"; continue }
+            try { Test-LogRefused "actions.jsonl 是$($t[0])" $lwS 'actions.jsonl是連結' } finally { [IO.File]::Delete($lwLog) }
+            if ($temp) { Assert (-not (Test-Path -LiteralPath $t[1])) '不會透過斷掉的連結在別處建立檔案' }
+        }
+        [IO.File]::WriteAllText($lwLog, ''); (Get-Item -LiteralPath $lwLog).IsReadOnly = $true
+        try { Test-LogRefused 'actions.jsonl 唯讀' $lwS '紀錄寫不進去' } finally { (Get-Item -LiteralPath $lwLog).IsReadOnly = $false }
+        # 紀錄檔已經存在而且可以寫，但資料夾不能新增檔案：明細檔與整理紀錄會寫不進去
+        $lwSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        & icacls $lwS /deny "*${lwSid}:(WD)" | Out-Null
+        try {
+            Test-LogRefused '工作階段資料夾不能新增檔案' $lwS '紀錄寫不進去'
+            $dry = Run 'clear-folder.ps1' (@('-SessionDir', $lwS) + $lwCmds['clear-folder.ps1'])
+            Assert ($dry -match '試跑模式') '試跑不檢查也不寫紀錄'
+        } finally { & icacls $lwS /remove:d "*$lwSid" | Out-Null }
+        [IO.File]::Delete($lwLog)
+        foreach ($name in $lwCmds.Keys) { Run $name (@('-SessionDir', $lwS) + $lwCmds[$name]) | Out-Null }
+        Assert (@(Get-ChildItem -LiteralPath $lwS -Force).Count -eq 0) '試跑不在工作階段資料夾留下任何檔案'
+        foreach ($name in $lwCmds.Keys) { Run $name (@('-SessionDir', $lwS) + $lwCmds[$name] + '-Apply') | Out-Null }
+        $lwLeft = @($lwFiles[0..2] | Where-Object { Test-Path -LiteralPath $_ }).Count
+        Assert ($lwLeft -eq 0 -and @(Read-PccActions $lwS).Count -eq 3) "紀錄寫得進去時照常執行並各記一筆（剩 $lwLeft 個檔案）"
+        Assert (@(Get-ChildItem -LiteralPath $lwS -Filter 'pcc-write-test*' -Force).Count -eq 0) '檢查用的檔案沒有留下來'
+    } finally { Pop-Location }
+
+    Write-Host '== 工作階段資料夾和要處理的位置重疊時不動手 =='
+    $ov = Join-Path $work 'ov'; $ovT = Join-Path $ov 't'; $ovS = Join-Path $ovT 's'; $ovJ = Join-Path $ov 'j'; $ovPlan = Join-Path $ov 'plan.csv'
+    New-Item -ItemType Directory -Path $ov | Out-Null
+    function Reset-Ov {
+        foreach ($d in $ovT, (Join-Path $ov 'moved')) { if (Test-Path -LiteralPath $d) { Remove-PccTree $d } }
+        foreach ($f in 'a.tmp', 's\actions.jsonl', 's\organize-log-1.csv', 's\sub\b.tmp') {
+            $p = Join-Path $ovT $f; New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+            [IO.File]::WriteAllText($p, "prior $f"); (Get-Item -LiteralPath $p).LastWriteTime = (Get-Date).AddDays(-30)
+        }
+    }
+    function Get-OvState { (@(Get-ChildItem -LiteralPath $ov -Recurse -Force -File | Where-Object { $_.FullName -ne $ovPlan -and -not $_.FullName.StartsWith($ovJ + '\') } | Sort-Object FullName | ForEach-Object { $_.FullName + '=' + [IO.File]::ReadAllText($_.FullName) }) -join '|') }
+    function Test-Overlap([string]$Label, [string]$Sess, [string]$Target, [switch]$DryRun) {
+        $ErrorActionPreference = 'Continue'
+        foreach ($name in 'clear-folder.ps1', 'clean-old-files.ps1', 'organize-apply.ps1') {
+            Reset-Ov; $before = Get-OvState
+            [pscustomobject]@{ Action = 'Move'; Source = $Target; Dest = (Join-Path $ov 'moved\x'); Keep = ''; Reason = 'test' } | Export-Csv -LiteralPath $ovPlan -Encoding UTF8 -NoTypeInformation -WarningAction SilentlyContinue
+            $a = @('-SessionDir', $Sess) + $(if ($name -eq 'organize-apply.ps1') { @('-Plan', $ovPlan) } else { @('-Path', $Target) }) + $(if (-not $DryRun) { '-Apply' })
+            $o = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) @a 2>&1 | Out-String
+            $code = $LASTEXITCODE; $flat = $o -replace '\x1b\[[\d;]*m', '' -replace '[\s|]', ''
+            $want = if ($DryRun) { $code -eq 0 -and $flat -match '注意：加上-Apply會被拒絕' -and $flat -match '試跑模式' } else { $code -eq 1 -and $flat -match '拒絕執行，什麼都沒有改動' -and $flat -match '在別的位置建立' }
+            Assert ($want -and (Get-OvState) -eq $before) "${Label}：$name $(if ($DryRun) { '試跑會提醒' } else { '拒絕執行' })，檔案與先前的紀錄都沒變（結束代碼 $code）"
+        }
+    }
+    Test-Overlap '工作階段資料夾在目標裡' $ovS $ovT
+    Test-Overlap '工作階段資料夾就是目標' $ovS $ovS
+    Test-Overlap '目標在工作階段資料夾裡' $ovS (Join-Path $ovS 'sub')
+    New-Item -ItemType Junction -Path $ovJ -Target $ovS | Out-Null
+    try { Test-Overlap '工作階段資料夾用 junction 指到目標裡' $ovJ $ovT } finally { cmd /c rmdir "$ovJ" }
+    Test-Overlap '工作階段資料夾在目標裡' $ovS $ovT -DryRun
+
     Write-Host '== clear-folder 不跟進 junction，唯讀檔也能清 =='
     $outside = Join-Path $work 'outside'; New-Item -ItemType Directory -Path $outside | Out-Null
     'keep' | Set-Content (Join-Path $outside 'precious.txt')
@@ -845,6 +937,33 @@ try {
         Run 'scan-cleanup-targets.ps1' @('-SessionDir', $hfSession, '-SkipToolQueries') | Out-Null
         Run 'scan-app-data.ps1' @('-SessionDir', $hfSession, '-MinCacheMB', '0', '-MinOldVersionMB', '0') | Out-Null
     } finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
+    # hub 小於 1 MB（scan-cleanup-targets 不列）與沒有 hub：不能把整個 huggingface 資料夾列成可以清空的項目
+    foreach ($c in 'small', 'none') {
+        $p = Join-Path $work "fakeprofile-hf-$c"; $h = Join-Path $p '.cache\huggingface'
+        New-FakeFile (Join-Path $h 'token') 10
+        New-FakeFile (Join-Path $h 'datasets\mine\a.arrow') 2048
+        New-FakeFile (Join-Path $h 'datasets\mine-1.0.0\a.arrow') 2048 400
+        New-FakeFile (Join-Path $h 'datasets\mine-2.0.0\a.arrow') 2048
+        New-FakeFile (Join-Path $h 'xet\a.bin') 2048
+        New-FakeFile (Join-Path $p '.cache\othertool\a.bin') 2048
+        if ($c -eq 'small') { New-FakeFile (Join-Path $h 'hub\m.bin') 2048 }
+        try {
+            $env:USERPROFILE = $p; $env:LOCALAPPDATA = $fL; $env:APPDATA = $fR; $env:TEMP = $fT; $env:TMP = $fT
+            $hs = Join-Path $work "hf-session-$c"
+            Run 'scan-cleanup-targets.ps1' @('-SessionDir', $hs, '-SkipToolQueries') | Out-Null
+            Run 'scan-app-data.ps1' @('-SessionDir', $hs, '-MinCacheMB', '0', '-MinOldVersionMB', '0') | Out-Null
+        } finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
+        $hd = Read-PccJson (Join-Path $hs 'app-data.json')
+        $hv = @($hd.oldVersions | Where-Object { $_.Path -like '*\datasets\mine-1.0.0' })
+        Assert ($hv.Count -eq 1 -and $hv[0].Method -match '不要用腳本清' -and $hv[0].Method -notmatch '再刪除') "datasets 裡的舊版本也不建議刪除（hub：$c）"
+        $all = @($hd.caches | Where-Object { $_.Rule -eq 'dot-cache' })
+        $list = @($all | Where-Object { $_.Path -like '*huggingface*' })
+        $names = (@($list | ForEach-Object { Split-Path $_.Path -Leaf } | Sort-Object) -join ',')
+        $want = if ($c -eq 'small') { 'datasets,hub,xet' } else { 'datasets,xet' }
+        Assert ($names -eq $want -and @($list | Where-Object Risk -ne 'B').Count -eq 0) "Hugging Face（hub：$c）只分別列出子資料夾，不列整個資料夾（$names）"
+        Assert (@($list | Where-Object { $_.Path -like '*\datasets' -and $_.Method -notmatch 'clear-folder' -and $_.Method -match '不一定能重新下載' }).Count -eq 1) "datasets 不建議清空，也不說可以重建（hub：$c）"
+        Assert (@($list | Where-Object { $_.Path -notlike '*\datasets' -and $_.Method -match '不要清整個 huggingface' }).Count -eq $list.Count - 1 -and @($all | Where-Object { $_.Path -like '*\.cache\othertool' }).Count -eq 1) "hub、xet 的做法寫明不要清整個資料夾，其他工具照常列出（hub：$c）"
+    }
     $hfT = @((Read-PccJson (Join-Path $hfSession 'cleanup-targets.json')).targets | Where-Object { $_.Path -like '*huggingface*' })
     Assert ($hfT.Count -eq 1 -and $hfT[0].Path -like '*\.cache\huggingface\hub' -and $hfT[0].Risk -eq 'B' -and $hfT[0].Action -eq 'manual') "Hugging Face 只列 hub，B 類、不自動清理（$(@($hfT | ForEach-Object { "$($_.Risk) $($_.Action) $(Split-Path $_.Path -Leaf)" }) -join ', ')）"
     $hfA = Read-PccJson (Join-Path $hfSession 'app-data.json')

@@ -36,7 +36,7 @@ $script:PccLang = Get-PccLang -Lang $(if (Test-Path variable:Lang) { $Lang }) -S
 
 function Get-PccSessionDir {
     param([string]$SessionDir)
-    if (-not $SessionDir) { throw (Msg '需要 -SessionDir。請先執行 new-session.ps1 取得工作階段資料夾。' '-SessionDir is required. Run new-session.ps1 first to create a session folder.') }
+    if ([string]::IsNullOrWhiteSpace($SessionDir)) { throw (Msg '需要 -SessionDir。請先執行 new-session.ps1 取得工作階段資料夾。' '-SessionDir is required. Run new-session.ps1 first to create a session folder.') }
     if (-not (Test-Path -LiteralPath $SessionDir)) { New-Item -ItemType Directory -Path $SessionDir -Force | Out-Null }
     (Resolve-Path -LiteralPath $SessionDir).ProviderPath
 }
@@ -354,6 +354,62 @@ function Write-PccAction {
     $line = ($entry | ConvertTo-Json -Compress -Depth 4)
     $file = Join-Path $SessionDir 'actions.jsonl'
     [System.IO.File]::AppendAllText($file, $line + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding $false))
+}
+
+function Get-PccSessionConflict {
+    # 工作階段資料夾和要處理的位置重疊（相同、在它裡面，或位置在工作階段資料夾裡）時回傳原因，否則回傳 $null。
+    # 重疊時先前的 actions.jsonl 與還原用的整理紀錄會一起被刪除或搬走。規則和 Unix 版 guard.py 的 rule_reason 相同。
+    param([string]$SessionDir, [string[]]$Targets)
+    $final = Get-PccFinalPath $SessionDir
+    if (-not $final) { return (Msg "無法解析工作階段資料夾的實際位置：$SessionDir" "the real location of the session folder cannot be resolved: $SessionDir") }
+    foreach ($t in $Targets) {
+        # 字面路徑與最終實際位置都要比：junction 只有後者看得出來。位置已不存在時解析不到，只比字面
+        foreach ($p in @($t, (Get-PccFinalPath $t))) {
+            foreach ($s in $SessionDir, $final) {
+                if ((Test-PccUnder $s $p) -or (Test-PccUnder $p $s)) {
+                    return (Msg "要處理的位置（$t）和這次的工作階段資料夾（$SessionDir）重疊，先前的紀錄與還原資料會一起被刪除或搬走。請先用 new-session.ps1 在別的位置建立新的工作階段資料夾" "the location ($t) overlaps this session folder ($SessionDir), so earlier logs and undo data would be deleted or moved too. Create a new session folder somewhere else with new-session.ps1 first")
+                }
+            }
+        }
+    }
+    return $null
+}
+
+function Show-PccSessionConflict {
+    # 試跑時先提醒：加上 -Apply 會被拒絕。只印訊息，不寫入任何東西
+    param([string]$SessionDir, [string[]]$Targets)
+    $why = Get-PccSessionConflict $SessionDir $Targets
+    if ($why) { Msg "注意：加上 -Apply 會被拒絕。$why。" "Note: this will be refused with -Apply: $why." }
+}
+
+function Assert-PccLogWritable {
+    # 加了 -Apply、真的要刪除或搬移之前呼叫：確認紀錄寫得進去，也不會被這次的動作刪掉或搬走，否則丟出例外。沒有紀錄就不動手。
+    # Targets：這次要刪除或搬移的位置。
+    param([string]$SessionDir, [string[]]$Targets)
+    $why = $null
+    if ([string]::IsNullOrWhiteSpace($SessionDir) -or -not [System.IO.Directory]::Exists($SessionDir)) {
+        $why = Msg '工作階段資料夾不存在，或不是資料夾' 'the session folder does not exist or is not a folder'
+    } else {
+        $conflict = Get-PccSessionConflict $SessionDir $Targets
+        if ($conflict) { throw (Msg "拒絕執行，什麼都沒有改動：$conflict。" "Refused, nothing was changed: $conflict.") }
+        $file = Join-Path $SessionDir 'actions.jsonl'
+        try {
+            # 明細檔與整理紀錄也寫在這裡，所以先確認能新增檔案；關閉時自動刪除，不留下東西。
+            # 檔名長度 15 + 20 = 35 字元，和最長的明細檔名 clean-old-files-yyyyMMdd-HHmmss.log 相同：
+            # 路徑太長、明細檔會寫不進去時（Windows PowerShell 5.1 的 260 字上限），這裡就會先失敗
+            $probe = Join-Path $SessionDir ('pcc-write-test-' + [guid]::NewGuid().ToString('N').Substring(0, 20))
+            (New-Object System.IO.FileStream($probe, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None, 1, [System.IO.FileOptions]::DeleteOnClose)).Dispose()
+            # GetAttributes 看的是連結本身，指向的位置不存在時也讀得到
+            $attr = try { [System.IO.File]::GetAttributes($file) } catch [System.IO.FileNotFoundException] { $null }
+            if ($null -ne $attr) {
+                if ($attr -band [System.IO.FileAttributes]::Directory) { $why = Msg 'actions.jsonl 是資料夾，不是檔案' 'actions.jsonl is a folder, not a file' }
+                elseif (($attr -band [System.IO.FileAttributes]::ReparsePoint) -and (Get-PccLinkTarget $file)) { $why = Msg 'actions.jsonl 是連結' 'actions.jsonl is a link' }
+                # 和 Write-PccAction 的 AppendAllText 用相同的方式開啟
+                else { (New-Object System.IO.FileStream($file, [System.IO.FileMode]::Append, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)).Dispose() }
+            }
+        } catch { $why = $_.Exception.GetBaseException().Message }
+    }
+    if ($why) { throw (Msg "紀錄寫不進去，所以沒有執行，什麼都沒有改動：$SessionDir（$why）" "The log cannot be written, so nothing was changed: $SessionDir ($why)") }
 }
 
 function Read-PccActions {

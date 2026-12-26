@@ -16,7 +16,9 @@ $rows = @(Import-Csv -LiteralPath $Plan)
 $rules = Read-PccJson $RulesFile
 $nMove = @($rows | Where-Object Action -eq 'Move').Count; $nRec = @($rows | Where-Object Action -eq 'Recycle').Count
 Msg "計畫共 $($rows.Count) 筆：搬移 $nMove、移除 $nRec" "Plan has $($rows.Count) entries: move $nMove, remove $nRec"
-if (-not $Apply) { Msg '試跑模式：沒有搬動任何檔案。確認後加上 -Apply 執行。' 'Dry run: nothing was moved. Add -Apply after confirming.'; return }
+$sources = @($rows | Where-Object { $_.Action -in 'Move', 'Recycle' -and $_.Source } | ForEach-Object { $_.Source })
+if (-not $Apply) { Show-PccSessionConflict $SessionDir $sources; Msg '試跑模式：沒有搬動任何檔案。確認後加上 -Apply 執行。' 'Dry run: nothing was moved. Add -Apply after confirming.'; return }
+Assert-PccLogWritable $SessionDir $sources
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $log = New-Object System.Collections.Generic.List[object]

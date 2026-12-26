@@ -54,7 +54,7 @@ $officialHints = @(
     @{ match = '\\(\.android|Android\\Sdk)(\\|$)'; hint = (Msg 'Android：用 Android Studio 的 Device Manager 刪除不用的模擬器，SDK Manager 移除不用的 SDK 與系統映像' 'Android: delete unused emulators in Android Studio''s Device Manager and remove unused SDKs and system images in SDK Manager') }
     @{ match = '\\Docker(\\|$)'; hint = (Msg 'Docker：先看 docker system df，再用 docker system prune 或 Docker Desktop 的清理功能；不要直接刪 Docker 的資料夾' 'Docker: check docker system df, then use docker system prune or Docker Desktop''s cleanup; do not delete Docker''s folders by hand') }
     @{ match = '\\\.lmstudio(\\|$)'; hint = (Msg 'LM Studio：在 My Models 頁面刪除不用的模型' 'LM Studio: delete unused models on the My Models page') }
-    @{ match = '\\\.cache\\huggingface(\\|$)'; hint = (Msg 'Hugging Face：huggingface-cli delete-cache 可以挑選要刪除的模型' 'Hugging Face: huggingface-cli delete-cache lets you pick which models to delete') }
+    @{ match = '\\\.cache\\huggingface(\\|$)'; hint = (Msg 'Hugging Face：huggingface-cli delete-cache 可以挑選要刪除的模型。不要清整個 huggingface 資料夾（裡面有登入 token）' 'Hugging Face: huggingface-cli delete-cache lets you pick which models to delete. Never clear the whole huggingface folder (it holds the login token)') }
 )
 function Get-Hint([string]$P) { foreach ($h in $officialHints) { if ($P -match $h.match) { return $h.hint } }; '' }
 function Get-Rel([string]$P) {
@@ -99,18 +99,28 @@ foreach ($root in @($L, $R, $LL) | Where-Object { $_ -and (Test-Path -LiteralPat
         })
     }
 }
+# Hugging Face 的 datasets：快取與舊版本兩段共用同一個說明
+$hfDatasetsMethod = Msg '可能有自己錄製或處理過的資料，不一定能重新下載。不要用腳本清，由使用者逐一確認後自己處理' 'May hold data the user recorded or processed, which cannot always be downloaded again. Do not clear it with a script; the user checks each item and handles it'
 # .cache 底下的每個子資料夾都是某個工具的快取（XDG 慣例）
 $dotCache = Join-Path $U '.cache'
 if (Test-Path -LiteralPath $dotCache) {
     foreach ($d in @(Get-ChildItem -LiteralPath $dotCache -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not (Test-PccReparsePoint $_) })) {
-        if (Test-Known $d.FullName) { continue }
-        $w = Invoke-PccWalk -Root $d.FullName
-        if ($w.Bytes -lt ([int64]$MinCacheMB * 1MB)) { continue }
-        $caches.Add([pscustomobject]@{
-            Path = $d.FullName; Display = (Get-Rel $d.FullName); App = $d.Name; AppFolder = $d.FullName; Bytes = [int64]$w.Bytes; Files = [int64]$w.Files
-            Rule = 'dot-cache'; Risk = 'B'; RunningApps = @(); Hint = (Get-Hint $d.FullName)
-            Method = (Msg "$($d.Name) 的快取：優先用該工具自己的清除指令；沒有的話確認沒在使用後 clear-folder.ps1" "Cache of $($d.Name): prefer the tool's own clean command; otherwise make sure it is not in use, then clear-folder.ps1")
-        })
+        # Hugging Face 的資料夾裡有登入 token，不能整個清：只分別列出 hub、xet、datasets
+        $isHf = $d.Name -eq 'huggingface'
+        $folders = if ($isHf) { @(Get-ChildItem -LiteralPath $d.FullName -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'hub', 'xet', 'datasets' -and -not (Test-PccReparsePoint $_) }) } else { @($d) }
+        foreach ($x in $folders) {
+            if (Test-Known $x.FullName) { continue }
+            $w = Invoke-PccWalk -Root $x.FullName
+            if ($w.Bytes -lt ([int64]$MinCacheMB * 1MB)) { continue }
+            $method = if (-not $isHf) { Msg "$($d.Name) 的快取：優先用該工具自己的清除指令；沒有的話確認沒在使用後 clear-folder.ps1" "Cache of $($d.Name): prefer the tool's own clean command; otherwise make sure it is not in use, then clear-folder.ps1" }
+                elseif ($x.Name -eq 'datasets') { $hfDatasetsMethod }
+                else { Msg "單獨確認後 clear-folder.ps1，之後要重新下載。只清這個 $($x.Name)，不要清整個 huggingface 資料夾（裡面有登入 token）" "clear-folder.ps1 after a separate confirmation; it must be downloaded again. Clear only this $($x.Name) folder, never the whole huggingface folder (it holds the login token)" }
+            $caches.Add([pscustomobject]@{
+                Path = $x.FullName; Display = (Get-Rel $x.FullName); App = $d.Name; AppFolder = $d.FullName; Bytes = [int64]$w.Bytes; Files = [int64]$w.Files
+                Rule = 'dot-cache'; Risk = 'B'; RunningApps = @(); Hint = (Get-Hint $x.FullName)
+                Method = $method
+            })
+        }
     }
 }
 
@@ -154,7 +164,7 @@ foreach ($par in ($parents | Select-Object -Unique)) {
                 Path = $o.Dir.FullName; Display = (Get-Rel $o.Dir.FullName); Version = $o.Ver; Newest = $newest.Dir.Name; NewestVersion = $newest.Ver
                 Bytes = [int64]$w.Bytes; Files = [int64]$w.Files; LastWrite = $o.Dir.LastWriteTime.ToString('yyyy-MM-dd')
                 Rule = 'old-version'; Risk = 'B'; RunningApps = @(Get-RunningFrom $app); Hint = (Get-Hint $o.Dir.FullName)
-                Method = (Msg "有較新的 $($newest.Dir.Name)，這個版本超過 $UnusedDays 天沒有任何檔案變動；確認不再使用舊版後再刪除（優先用程式自己的移除功能）" "A newer $($newest.Dir.Name) exists and no file here changed in $UnusedDays days; delete it only after confirming the old version is no longer used (prefer the app's own removal feature)")
+                Method = $(if ($o.Dir.FullName -match '\\\.cache\\huggingface\\datasets\\') { $hfDatasetsMethod } else { Msg "有較新的 $($newest.Dir.Name)，這個版本超過 $UnusedDays 天沒有任何檔案變動；確認不再使用舊版後再刪除（優先用程式自己的移除功能）" "A newer $($newest.Dir.Name) exists and no file here changed in $UnusedDays days; delete it only after confirming the old version is no longer used (prefer the app's own removal feature)" })
             })
         }
     }
