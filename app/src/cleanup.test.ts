@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CleanupTarget } from "./api";
-import { OLDER_THAN_DAYS, cleanupArgs, cleanupTool, errorLinesNote, expectedBytes, isSelectable, parseHealth, parsePlan, parseTargets, runStatusOf } from "./cleanup";
+import { OLDER_THAN_DAYS, cleanupArgs, cleanupTool, defaultRelocateParent, errorLinesNote, expectedBytes, isSelectable, parseHealth, parsePlan, parseRelocateScan, parseTargets, relocateRequest, runStatusOf } from "./cleanup";
 import { translate, type TFunc } from "./i18n";
 
 function target(over: Partial<CleanupTarget> = {}): CleanupTarget {
@@ -28,6 +28,30 @@ describe("isSelectable：只有 A 類、可自動清理、相關程式沒在執�
   it("manual 不能勾選", () => expect(isSelectable(target({ Action: "manual" }))).toBe(false));
   it("相關程式執行中不能勾選", () => expect(isSelectable(target({ RunningApps: ["chrome"] }))).toBe(false));
   it("clean-old-files 可以勾選", () => expect(isSelectable(target({ Action: "clean-old-files" }))).toBe(true));
+});
+
+describe("搬到其他磁碟", () => {
+  it("PowerShell 只有一筆時可能不是陣列；不認得的狀態當成不能搬", () => {
+    const s = parseRelocateScan({
+      items: [{ Path: "C:\\Users\\a\\.cargo", Status: "candidate", Bytes: 5, RunningApps: "cargo" }, { Path: "C:\\Users\\a\\x", Status: "??" }, { Path: "C:\\Users\\a\\y", Status: "moved", Target: "D:\\y", TargetExists: false }],
+      destinations: { Drive: "D:", Usable: true, FreeBytes: 1 },
+      unfinished: null,
+    })!;
+    expect(s.items.map((i) => i.Status)).toEqual(["candidate", "blocked", "moved"]);
+    expect(s.items[0].RunningApps).toEqual(["cargo"]);
+    expect(s.items.map((i) => i.TargetExists)).toEqual([true, true, false]);
+    expect(s.destinations).toHaveLength(1);
+    expect(s.unfinished).toEqual([]);
+    expect(parseRelocateScan(null)).toBeNull();
+  });
+  it("預設目的地選可用空間最多、而且可以用的磁碟", () => {
+    const d = (Drive: string, Usable: boolean, FreeBytes: number) => ({ Drive, Usable, FreeBytes });
+    expect(defaultRelocateParent(parseRelocateScan({ destinations: [d("D:", true, 1), d("E:", true, 9), d("F:", false, 99)] })!)).toBe("E:\\Moved");
+    expect(defaultRelocateParent(parseRelocateScan({ destinations: [d("F:", false, 99)] })!)).toBe("");
+  });
+  it("試跑的呼叫不帶 apply", () => {
+    expect(relocateRequest("C:\\Users\\a\\.cargo", " D:\\Moved ")).toEqual({ tool: "relocate_apply", args: { path: "C:\\Users\\a\\.cargo", destinationParent: "D:\\Moved" } });
+  });
 });
 
 describe("清理參數", () => {

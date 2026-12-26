@@ -1,5 +1,5 @@
 // 清理精靈用的資料整理與判斷規則。
-import type { CleanupTarget, CleanupTargets, Finding, Health, OrganizePlan, Overview, PlanRow, ToolName, ToolResult } from "./api";
+import type { CleanupTarget, CleanupTargets, Finding, Health, OrganizePlan, Overview, PlanRow, RelocateItem, RelocateScan, ToolName, ToolResult } from "./api";
 import { asArray, isObject } from "./format";
 import type { TFunc } from "./i18n";
 
@@ -135,4 +135,43 @@ export function parsePlan(data: unknown): OrganizePlan | null {
       }),
     );
   return { planFile: str(data.planFile), rows };
+}
+
+export function parseRelocateScan(data: unknown): RelocateScan | null {
+  if (!isObject(data)) return null;
+  const list = (x: unknown) => asArray<Record<string, unknown>>(x).filter(isObject);
+  return {
+    items: list(data.items).map(
+      (i): RelocateItem => ({
+        Name: str(i.Name),
+        Path: str(i.Path),
+        // 不認得的狀態當成不能搬
+        Status: i.Status === "candidate" || i.Status === "moved" ? i.Status : "blocked",
+        Bytes: num(i.Bytes),
+        Target: str(i.Target),
+        TargetExists: i.TargetExists !== false,
+        Record: str(i.Record),
+        Reason: str(i.Reason),
+        Official: str(i.Official),
+        RunningApps: asArray<unknown>(i.RunningApps).map(str).filter(Boolean),
+      }),
+    ),
+    destinations: list(data.destinations).map((d) => ({ Drive: str(d.Drive), Usable: d.Usable === true, Reason: str(d.Reason), FreeBytes: num(d.FreeBytes) })),
+    unfinished: list(data.unfinished).map((u) => ({ Record: str(u.Record), State: str(u.State), Source: str(u.Source), Dest: str(u.Dest) })),
+  };
+}
+
+/** 預設的目的地：可用空間最多的磁碟底下的 Moved 資料夾；沒有可用的磁碟時是空字串 */
+export function defaultRelocateParent(s: RelocateScan): string {
+  const best = s.destinations.filter((d) => d.Usable).sort((a, b) => b.FreeBytes - a.FreeBytes)[0];
+  return best ? `${best.Drive}\\Moved` : "";
+}
+
+/** 試跑用的呼叫（不帶 apply）；執行時由畫面加上 apply: true */
+export interface RelocateRequest {
+  tool: "relocate_apply" | "relocate_undo";
+  args: Record<string, unknown>;
+}
+export function relocateRequest(path: string, parent: string): RelocateRequest {
+  return { tool: "relocate_apply", args: { path, destinationParent: parent.trim() } };
 }

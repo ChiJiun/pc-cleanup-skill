@@ -322,7 +322,7 @@ fn unsafe_roots_are_rejected_before_anything_runs() {
         }
     }
     // 其他路徑參數（整理計畫、紀錄、隔離資料夾、整理根目錄、清理路徑）：不需要 apply 也不能在檢查前開啟 UNC
-    for (tool, key) in [("organize_apply", "plan"), ("organize_apply", "quarantineDir"), ("organize_undo", "log"), ("organize_plan", "root"), ("clear_folder", "path"), ("clean_old_files", "path")] {
+    for (tool, key) in [("organize_apply", "plan"), ("organize_apply", "quarantineDir"), ("organize_undo", "log"), ("organize_plan", "root"), ("relocate_apply", "destinationParent"), ("relocate_apply", "record"), ("relocate_undo", "record"), ("clear_folder", "path"), ("clean_old_files", "path")] {
         for bad in [r"\\127.0.0.1\nosuchshare\organize-log-x.csv", r"\\?\UNC\127.0.0.1\x\organize-plan-x.csv", r"\\.\C:\x", r"\\127.0.0.1\nosuchshare\<user>\organize-log-x.csv", r"\\localhost\nosuchshare\<USER>\organize-plan-x.csv"] {
             let t = Instant::now();
             let r = m.request(id, "tools/call", json!({ "name": tool, "arguments": { key: bad } }));
@@ -467,6 +467,8 @@ fn tools_that_need_session_content_do_not_create_a_session() {
         ("organize_apply", json!({ "plan": r"C:\Windows\organize-plan-1.csv" }), "Only organize-plan-*.csv files in the current session"),
         ("organize_apply", json!({ "quarantineDir": r"C:\Windows\Temp\_q" }), "Run organize_plan first"),
         ("organize_apply", json!({}), "Run organize_plan first"),
+        ("relocate_apply", json!({ "path": r"C:\Windows\Temp", "destinationParent": r"D:\x" }), "Run relocate_scan first"),
+        ("relocate_undo", json!({ "record": r"C:\Windows\relocate-20260101-000000-0123abcd.json" }), "inside the sessions folder"),
     ];
     for (i, (tool, args, expect)) in cases.iter().enumerate() {
         let t = Instant::now();
@@ -478,10 +480,10 @@ fn tools_that_need_session_content_do_not_create_a_session() {
     // log_action 不標唯讀（會把呼叫端的文字寫進報告），其他沒有 apply 的工具仍是唯讀；工具總數不變
     let r = m.request(20, "tools/list", json!({}));
     let tools = r["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 23);
     let log_action = tools.iter().find(|t| t["name"] == "log_action").unwrap();
     assert_eq!(log_action["annotations"], json!({ "readOnlyHint": false, "destructiveHint": false, "openWorldHint": false }));
-    assert_eq!(tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).count(), 15);
+    assert_eq!(tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).count(), 16);
     m.close();
     assert!(!sessions.exists(), "sessions folder was created");
 

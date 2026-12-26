@@ -87,7 +87,10 @@ export default function App({ initialSettings, initialInfo, initialError }: Prop
         <ErrorBanner message={error} onClose={() => setError(null)} />
         {noPython && (page === "wizard" || page === "chat") && <PythonHelp onChecked={setInfo} />}
         <div hidden={page !== "wizard" || noPython}>
-          <Wizard canOrganize={info ? info.tools.includes("organize_plan") : platform === "windows"} />
+          <Wizard
+            canOrganize={info ? info.tools.includes("organize_plan") : platform === "windows"}
+            canRelocate={info ? info.tools.includes("relocate_scan") : platform === "windows"}
+          />
         </div>
         <div hidden={page !== "chat" || noPython} className="fill">
           <Chat settings={settings} presets={presets} hasKey={hasKey} onGoSettings={() => setPage("settings")} />

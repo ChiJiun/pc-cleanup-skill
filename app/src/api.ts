@@ -56,6 +56,9 @@ export type ToolName =
   | "organize_plan"
   | "organize_apply"
   | "organize_undo"
+  | "relocate_scan"
+  | "relocate_apply"
+  | "relocate_undo"
   | "build_report"
   | "log_action";
 
@@ -110,6 +113,27 @@ export interface PlanRow {
 export interface OrganizePlan {
   planFile: string;
   rows: PlanRow[];
+}
+export interface RelocateItem {
+  Name: string;
+  Path: string;
+  /** candidate：可以搬；blocked：不能搬（見 Reason）；moved：已經是指到其他磁碟的連結 */
+  Status: "candidate" | "blocked" | "moved";
+  Bytes: number;
+  Target: string;
+  TargetExists: boolean;
+  /** 搬移紀錄，relocate_undo 用；不是本程式搬的項目是空字串 */
+  Record: string;
+  Reason: string;
+  /** 工具自己提供的改位置方式，沒有時是空字串 */
+  Official: string;
+  RunningApps: string[];
+}
+export interface RelocateScan {
+  items: RelocateItem[];
+  destinations: { Drive: string; Usable: boolean; Reason: string; FreeBytes: number }[];
+  /** 沒有完成的搬移 */
+  unfinished: { Record: string; State: string; Source: string; Dest: string }[];
 }
 export interface ReportData {
   reportPath: string;

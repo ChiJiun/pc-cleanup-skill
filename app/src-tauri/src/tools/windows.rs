@@ -7,6 +7,8 @@
 //! - organize_undo 只接受工作階段資料夾內的紀錄檔。計畫與紀錄的來源都必須在同一個資料夾，搬移目的地必須在那個資料夾底下，
 //!   確認視窗會顯示這個資料夾；隔離資料夾與紀錄中要搬回的項目只能在整理資料夾或工作階段資料夾底下。
 //!   這些範圍檢查除了比對字串，也會解析 junction／符號連結，確認實際位置仍在範圍內。
+//! - relocate_apply 只接受最近一次 relocate_scan 標示為 candidate 的資料夾，或工作階段資料夾內的搬移紀錄；不開放 -AllowExternal（外接磁碟）。
+//!   relocate_undo 只接受工作階段資料夾內的搬移紀錄。位置、磁碟、內容與紀錄的檢查由腳本負責（App 與 skill 相同）。
 
 use super::*;
 use crate::confirm;
@@ -36,6 +38,9 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec { name: "organize_plan", zh: "為一個資料夾（預設是下載資料夾）產生整理計畫：依類型與主題分類、找出重複檔與已解壓縮的壓縮檔。只產生計畫，不搬動任何檔案。系統與使用者根資料夾會被拒絕。", en: "Create an organization plan for a folder (Downloads by default): sort by type and topic, find duplicates and extracted archives. Only creates a plan; moves nothing. System and user root folders are refused.", schema: obj(json!({ "root": { "type": "string" } }), &[]) },
         ToolSpec { name: "organize_apply", zh: "依整理計畫搬移檔案（plan 是 organize_plan 回傳的 planFile；省略時用目前工作階段最新的計畫）。要移除的項目送資源回收筒，或指定 quarantineDir 隔離（必須在整理資料夾或工作階段資料夾底下，例如 <root>\\_quarantine）。會留下還原腳本與紀錄。plan 必須直接放在目前工作階段資料夾裡；plan 與 quarantineDir 都必須是本機磁碟上 X:\\ 開頭的完整路徑，不能是 UNC 或 \\\\?\\ 形式，除了工作階段資料夾本身的路徑以外不能含 ~，否則整個呼叫失敗。", en: "Move files according to an organization plan (plan = the planFile returned by organize_plan; defaults to the latest plan in this session). Items to remove go to the Recycle Bin, or to quarantineDir (must be inside the organized folder or the sessions folder, e.g. <root>\\_quarantine). Leaves an undo script and a log. plan must be directly inside the current session folder; plan and quarantineDir must be absolute paths on a local drive (X:\\...), not UNC or \\\\?\\ forms, and must not contain ~ outside the sessions folder path itself, or the whole call fails.", schema: obj(json!({ "plan": { "type": "string" }, "quarantineDir": { "type": "string" }, "apply": apply }), &[]) },
         ToolSpec { name: "organize_undo", zh: "依整理紀錄把搬過的檔案搬回原位。log 必須是工作階段資料夾內的 organize-log-*.csv（organize_apply 回傳的 logFile）。", en: "Move files back according to an organize log. log must be an organize-log-*.csv inside the sessions folder (the logFile returned by organize_apply).", schema: obj(json!({ "log": { "type": "string" }, "apply": apply }), &["log"]) },
+        ToolSpec { name: "relocate_scan", zh: "列出使用者資料夾底下可以搬到另一顆本機磁碟的大資料夾（.cargo、.rustup、conda、VirtualBox VMs 等）、已經搬走的、可用的目的磁碟，以及沒有完成的搬移。唯讀。Official 是工具自己提供的改位置方式，應該優先建議使用者採用。之後 relocate_apply 只能處理這裡 Status 為 candidate 的項目。", en: "List large folders in the user folder that can be moved to another local drive (.cargo, .rustup, conda, VirtualBox VMs, ...), folders already moved, usable destination drives, and moves that did not finish. Read-only. Official is the tool's own way to change its location and should be suggested first. relocate_apply can only act on items listed here whose Status is candidate.", schema: obj(json!({ "minSizeMB": { "type": "integer" }, "top": { "type": "integer" } }), &[]) },
+        ToolSpec { name: "relocate_apply", zh: "把一個資料夾搬到另一顆本機磁碟，原位置留下連結（junction），原本的路徑照常可用。先複製並逐檔核對 SHA256，內容相同後才永久移除原位置那份（不進資源回收筒）；中途失敗會復原。path 必須是 relocate_scan 結果中 Status 為 candidate 的 Path，destinationParent 是另一顆磁碟上的上層資料夾（X:\\ 開頭的完整路徑，例如 D:\\Moved；資料夾會放在它底下）。要接續停在 removing 的搬移時只給 record。搬大資料夾可能要很久，先請使用者關閉相關程式。", en: "Move a folder to another local drive and leave a link (junction) in its place, so the original path keeps working. It copies first, verifies the SHA256 of every file, and permanently removes the original only after the contents match (not to the Recycle Bin); a failure part-way is rolled back. path must be the Path of a relocate_scan item whose Status is candidate; destinationParent is a parent folder on another drive (absolute X:\\ path, e.g. D:\\Moved; the folder is placed inside it). Pass only record to finish a move stopped at removing. Large folders can take a long time; ask the user to close related programs first.", schema: obj(json!({ "path": { "type": "string" }, "destinationParent": { "type": "string" }, "record": { "type": "string" }, "apply": apply }), &[]) },
+        ToolSpec { name: "relocate_undo", zh: "依搬移紀錄把資料夾搬回原位置並移除連結，也用來復原中途中斷的搬移。同樣先核對內容相同才移除另一顆磁碟上那份。record 必須是工作階段資料夾內的 relocate-*.json（relocate_apply 回傳的 recordFile，或 relocate_scan 的 Record）。", en: "Move a folder back to its original location according to a move record and remove the link; also puts back a move that was interrupted. The copy on the other drive is removed only after the contents match. record must be a relocate-*.json inside the sessions folder (the recordFile returned by relocate_apply, or Record from relocate_scan).", schema: obj(json!({ "record": { "type": "string" }, "apply": apply }), &["record"]) },
         ToolSpec { name: "build_report", zh: "產生這個工作階段的 HTML 總整報告（清理成果、健檢、整理、待決定事項、溯源與還原方式）。", en: "Build the HTML report for this session (results, health, organization, pending items, traceability and undo).", schema: obj(json!({}), &[]) },
         ToolSpec { name: "log_action", zh: "記錄一筆動作到工作階段（例如使用者決定略過或待決定的項目），會出現在報告中。", en: "Record an action in the session (e.g. items the user skipped or left pending); it appears in the report.", schema: obj(json!({ "category": { "type": "string" }, "action": { "type": "string" }, "target": { "type": "string" }, "result": { "type": "string", "enum": ["done", "partial", "skipped", "failed", "pending"] }, "reversible": { "type": "string", "enum": ["yes", "recycle-bin", "undo-script", "reinstall", "no"] }, "note": { "type": "string" }, "bytesFreed": { "type": "integer" } }), &["category", "action"]) },
     ]
@@ -187,6 +192,12 @@ pub(crate) fn check_path_args(name: &str, args: &Value, zh: bool) -> Result<(), 
         // 整理計畫、紀錄與隔離資料夾：之後還會先用字串確認在工作階段（或整理）資料夾內，才開啟
         "organize_apply" => ["plan", "quarantineDir"].iter().filter_map(|k| arg_s(args, k)).filter(|r| !is_safe_session_arg(r)).collect(),
         "organize_undo" => arg_s(args, "log").filter(|r| !is_safe_session_arg(r)).into_iter().collect(),
+        // path 之後只和 relocate_scan 的清單比對字串；destinationParent 由腳本再檢查磁碟與連結
+        "relocate_apply" => (arg_s(args, "path").filter(|r| !is_drive_abs(r)).into_iter())
+            .chain(arg_s(args, "destinationParent").filter(|r| !is_safe_scan_root(r)))
+            .chain(arg_s(args, "record").filter(|r| !is_safe_session_arg(r)))
+            .collect(),
+        "relocate_undo" => arg_s(args, "record").filter(|r| !is_safe_session_arg(r)).into_iter().collect(),
         // 清理的 path 允許 ~：catalog_target 只在字串和清單項目相符時才開啟它
         "clear_folder" | "clean_old_files" => arg_s(args, "path").filter(|r| !is_drive_abs(r)).into_iter().collect(),
         _ => vec![],
@@ -198,8 +209,8 @@ pub(crate) fn check_path_args(name: &str, args: &Value, zh: bool) -> Result<(), 
     let shown: Vec<String> = bad.iter().map(|b| b.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()).collect();
     Err(msg(
         zh,
-        &format!("路徑參數不合格，沒有執行：只接受本機磁碟上 X:\\ 開頭的完整路徑，不能是 UNC（\\\\主機）、\\\\?\\ 等形式，不能含 ? * \" < > | 等字元；roots、root、plan、log、quarantineDir 也不能含 ~（短檔名）。被拒絕的路徑：{}", short_list(&shown, zh)),
-        &format!("Path argument rejected; nothing was run. Only absolute paths on a local drive starting with X:\\ are accepted: no UNC (\\\\host), \\\\?\\ or similar forms and no ? * \" < > | characters; roots, root, plan, log and quarantineDir also must not contain ~ (short names). Rejected: {}", short_list(&shown, zh)),
+        &format!("路徑參數不合格，沒有執行：只接受本機磁碟上 X:\\ 開頭的完整路徑，不能是 UNC（\\\\主機）、\\\\?\\ 等形式，不能含 ? * \" < > | 等字元；roots、root、plan、log、quarantineDir、destinationParent、record 也不能含 ~（短檔名）。被拒絕的路徑：{}", short_list(&shown, zh)),
+        &format!("Path argument rejected; nothing was run. Only absolute paths on a local drive starting with X:\\ are accepted: no UNC (\\\\host), \\\\?\\ or similar forms and no ? * \" < > | characters; roots, root, plan, log, quarantineDir, destinationParent and record also must not contain ~ (short names). Rejected: {}", short_list(&shown, zh)),
     ))
 }
 
@@ -476,15 +487,18 @@ fn ensure_session(core: &Core, root: &Path, lang: &str) -> Result<PathBuf, Strin
 }
 
 /// 只能處理「目前工作階段裡已有的清單或計畫」的工具，在還沒有工作階段時直接拒絕，不建立新的：
-/// 新的工作階段裡不會有 scan_cleanup_targets 的清單，也不會有整理計畫（plan 必須是目前工作階段資料夾的直接子項目），
+/// 新的工作階段裡不會有 scan_cleanup_targets 或 relocate_scan 的清單，也不會有整理計畫（plan 必須是目前工作階段資料夾的直接子項目），
 /// 建立了也一定被拒絕，只會留下一個空的工作階段資料夾。只看字串與本程式自己的工作階段資料夾，不開啟呼叫端給的路徑。
 pub(crate) fn check_needs_session(core: &Core, name: &str, args: &Value, zh: bool) -> Result<(), String> {
-    if !matches!(name, "clear_folder" | "clean_old_files" | "organize_apply") || current_session(core)?.is_some() {
+    // relocate_apply 給 record 時用的是既有的紀錄，不需要目前的工作階段
+    let needs = matches!(name, "clear_folder" | "clean_old_files" | "organize_apply") || (name == "relocate_apply" && arg_s(args, "record").is_none());
+    if !needs || current_session(core)?.is_some() {
         return Ok(());
     }
     Err(match name {
         "organize_apply" if arg_s(args, "plan").is_some() => msg(zh, "只接受目前工作階段內的 organize-plan-*.csv。", "Only organize-plan-*.csv files in the current session are accepted."),
         "organize_apply" => msg(zh, "請先執行 organize_plan。", "Run organize_plan first."),
+        "relocate_apply" => msg(zh, "請先執行 relocate_scan。", "Run relocate_scan first."),
         _ => msg(zh, "請先執行 scan_cleanup_targets。", "Run scan_cleanup_targets first."),
     })
 }
@@ -525,6 +539,63 @@ fn catalog_target(session: &Path, requested: Option<String>, action: &str, zh: b
         }
     }
     Err(not_listed())
+}
+
+/// 找出 relocate_scan 結果中路徑相符、可以搬移的項目。只比對字串：不在清單裡的路徑完全不會被開啟
+pub(crate) fn relocate_target(data: &Value, requested: Option<String>, zh: bool) -> Result<Value, String> {
+    let Some(items) = data.get("items").and_then(|t| t.as_array()) else {
+        return Err(msg(zh, "請先執行 relocate_scan。", "Run relocate_scan first."));
+    };
+    let requested = requested.ok_or_else(|| msg(zh, "缺少 path。", "Missing path."))?;
+    items
+        .iter()
+        .find(|i| row_str(i, "Status") == "candidate" && is_drive_abs(&requested) && same_path(Path::new(row_str(i, "Path")), Path::new(&requested)))
+        .cloned()
+        .ok_or_else(|| {
+            msg(
+                zh,
+                &format!("這個資料夾不在可以搬移的清單裡（只能處理 relocate_scan 中 Status 為 candidate 的項目）：{requested}"),
+                &format!("This folder is not on the list of folders that can be moved (only relocate_scan items whose Status is candidate): {requested}"),
+            )
+        })
+}
+
+fn is_relocate_record_name(name: &str) -> bool {
+    Regex::new(r"(?i)^relocate-\d{8}-\d{6}-[0-9a-f]{8}\.json$").expect("valid regex").is_match(name)
+}
+
+/// 搬移紀錄只能是工作階段資料夾內的 relocate-*.json。先只用字串確認在範圍內才開啟，開啟後再確認實際位置
+fn relocate_record(requested: &str, zh: bool) -> Result<(PathBuf, Value), String> {
+    let sroot = sessions_root();
+    let csroot = canonical(&sroot);
+    let refuse = || {
+        msg(
+            zh,
+            &format!("只接受工作階段資料夾（{}）內的搬移紀錄 relocate-*.json。", sroot.display()),
+            &format!("Only relocate-*.json move records inside the sessions folder ({}) are accepted.", sroot.display()),
+        )
+    };
+    let mut dirs: Vec<&Path> = vec![&sroot];
+    if let Some(c) = &csroot {
+        dirs.push(c);
+    }
+    if !string_inside_any(requested, &dirs, false) {
+        return Err(refuse());
+    }
+    let p = canonical(Path::new(requested)).ok_or_else(|| msg(zh, "找不到搬移紀錄。", "Move record not found."))?;
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !p.is_file() || !is_relocate_record_name(&name) || !csroot.as_ref().is_some_and(|r| is_inside(&p, r)) {
+        return Err(refuse());
+    }
+    let rec = read_json(&p);
+    if row_str(&rec, "tool") != "pcc-relocate" || row_str(&rec, "source").is_empty() || row_str(&rec, "dest").is_empty() {
+        return Err(msg(zh, "不是有效的搬移紀錄。", "Not a valid move record."));
+    }
+    Ok((p, rec))
+}
+
+fn gb(v: &Value) -> String {
+    format!("{:.2} GB", v.as_f64().unwrap_or(0.0) / (1024.0 * 1024.0 * 1024.0))
 }
 
 pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Result<ToolResult, String> {
@@ -596,6 +667,56 @@ pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Resul
                 a.push(PsArg::Switch("Apply"));
             }
             return Ok(finish(scripts::run(&root, "organize-undo.ps1", &a)?, Value::Null));
+        }
+        // 用既有紀錄的搬移：還原，或接續清掉已核對過的原本那份
+        "relocate_undo" | "relocate_apply" if name == "relocate_undo" || arg_s(args, "record").is_some() => {
+            let undo = name == "relocate_undo";
+            let requested = arg_s(args, "record").ok_or_else(|| msg(zh, "缺少 record。", "Missing record."))?;
+            if !undo && (arg_s(args, "path").is_some() || arg_s(args, "destinationParent").is_some()) {
+                return Err(msg(zh, "record 不能和 path、destinationParent 一起使用。", "record cannot be combined with path or destinationParent."));
+            }
+            let (rp, rec) = relocate_record(&requested, zh)?;
+            let (source, dest) = (row_str(&rec, "source"), row_str(&rec, "dest"));
+            let apply = arg_b(args, "apply");
+            let (title, note) = if undo {
+                (
+                    msg(zh, "把資料夾搬回原位置", "Move a folder back to its original location"),
+                    msg(
+                        zh,
+                        "會先複製回原位置並逐檔核對，內容相同後才移除連結與另一顆磁碟上那份（永久移除，不進資源回收筒）。",
+                        "The folder is copied back and every file is verified first. The link and the copy on the other drive are removed only after the contents match (permanently, not to the Recycle Bin).",
+                    ),
+                )
+            } else {
+                (
+                    msg(zh, "接續搬移：移除已核對過的原本那份", "Finish a move: remove the verified original"),
+                    msg(zh, "資料已完整搬到新位置並核對過；這一步永久移除剩下的原本那份，不進資源回收筒。", "The data was already moved and verified. This permanently removes what is left of the original, not to the Recycle Bin."),
+                )
+            };
+            if apply
+                && !confirm::ask(
+                    origin,
+                    zh,
+                    &title,
+                    &[
+                        msg(zh, &format!("原位置：{source}"), &format!("Original location: {source}")),
+                        msg(zh, &format!("新位置：{dest}"), &format!("New location: {dest}")),
+                        msg(zh, &format!("搬移時的大小：{}，狀態：{}", gb(&rec["bytes"]), row_str(&rec, "state")), &format!("Size when moved: {}, state: {}", gb(&rec["bytes"]), row_str(&rec, "state"))),
+                        msg(zh, &format!("搬移紀錄：{}", rp.display()), &format!("Move record: {}", rp.display())),
+                    ],
+                    &note,
+                )
+            {
+                return Ok(cancelled(zh));
+            }
+            // 動作記在目前的工作階段；沒有時記在紀錄所在的那個，不為此建立新的
+            let session = current_session(core)?.or_else(|| rp.parent().map(Path::to_path_buf)).unwrap_or_default();
+            let mut a = vec![PsArg::Str("SessionDir", session.to_string_lossy().into()), PsArg::Str("Record", rp.to_string_lossy().into()), lang_arg()];
+            if apply {
+                a.push(PsArg::Switch("Apply"));
+            }
+            let out = scripts::run(&root, if undo { "relocate-undo.ps1" } else { "relocate-apply.ps1" }, &a)?;
+            return Ok(finish(out, json!({ "recordFile": rp })));
         }
         _ => {}
     }
@@ -813,6 +934,53 @@ pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Resul
             let data = newest_new(&before, list_files(&session, "organize-log-", ".csv")).map(|p| json!({ "logFile": p })).unwrap_or(Value::Null);
             Ok(finish(out, data))
         }
+        "relocate_scan" => {
+            let mut a = vec![sd(), lang_arg()];
+            if let Some(m) = arg_i(args, "minSizeMB") {
+                a.push(PsArg::Int("MinSizeMB", m.clamp(1, 1_000_000)));
+            }
+            if let Some(t) = arg_i(args, "top") {
+                a.push(PsArg::Int("Top", t.clamp(1, 500)));
+            }
+            Ok(finish(scripts::run(&root, "relocate-scan.ps1", &a)?, read_json(&session.join("relocate-scan.json"))))
+        }
+        "relocate_apply" => {
+            let item = relocate_target(&read_json(&session.join("relocate-scan.json")), arg_s(args, "path"), zh)?;
+            let path = row_str(&item, "Path").to_string();
+            let parent = arg_s(args, "destinationParent").ok_or_else(|| msg(zh, "缺少 destinationParent。", "Missing destinationParent."))?;
+            let leaf = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dest = Path::new(&parent).join(leaf);
+            let apply = arg_b(args, "apply");
+            let (from, to) = (path.get(..2).unwrap_or(""), parent.get(..2).unwrap_or(""));
+            if apply
+                && !confirm::ask(
+                    origin,
+                    zh,
+                    &msg(zh, "把資料夾搬到另一顆磁碟", "Move a folder to another drive"),
+                    &[
+                        msg(zh, &format!("從：{path}"), &format!("From: {path}")),
+                        msg(zh, &format!("到：{}", dest.display()), &format!("To: {}", dest.display())),
+                        msg(zh, &format!("大小：{}，{} 個檔案", gb(&item["Bytes"]), item["Files"].as_i64().unwrap_or(0)), &format!("Size: {}, {} files", gb(&item["Bytes"]), item["Files"].as_i64().unwrap_or(0))),
+                    ],
+                    &msg(
+                        zh,
+                        &format!("會先複製並逐檔核對，核對內容相同後才移除 {from} 槽那份（永久移除，不進資源回收筒），並在原位置留下連結。{to} 損壞或中斷連接時會讀不到這些資料。之後可以用 relocate_undo 搬回來。"),
+                        &format!("Files are copied and verified first. The copy on {from} is removed only after the contents match (permanently, not to the Recycle Bin), and a link is left in its place. The data cannot be read if {to} fails or is disconnected. relocate_undo can move it back later."),
+                    ),
+                )
+            {
+                return Ok(cancelled(zh));
+            }
+            let records = || list_files(&session, "relocate-", ".json").into_iter().filter(|(p, _)| p.file_name().is_some_and(|n| is_relocate_record_name(&n.to_string_lossy()))).collect::<Vec<_>>();
+            let before = records();
+            let mut a = vec![sd(), PsArg::Str("Path", path), PsArg::Str("DestinationParent", parent), lang_arg()];
+            if apply {
+                a.push(PsArg::Switch("Apply"));
+            }
+            let out = scripts::run(&root, "relocate-apply.ps1", &a)?;
+            let data = newest_new(&before, records()).map(|p| json!({ "recordFile": p })).unwrap_or(Value::Null);
+            Ok(finish(out, data))
+        }
         "build_report" => {
             let out = scripts::run(&root, "build-report.ps1", &[sd(), lang_arg()])?;
             let rp = session.join("report.html");
@@ -1021,18 +1189,20 @@ mod tests {
         // 沒有工作階段：清理與套用整理計畫一定會被拒絕，所以直接拒絕，不建立新的工作階段
         let core = Core { session: Mutex::new(None), settings: Mutex::new(Settings::default()) };
         let local_plan = json!({ "plan": r"C:\somewhere\organize-plan-1.csv" });
+        let relocate = json!({ "path": r"C:\Users\a\.cargo", "destinationParent": r"D:\Moved" });
         for (name, args, zh_text) in [
             ("clear_folder", json!({ "path": r"C:\PROGRA~1" }), "scan_cleanup_targets"),
             ("clean_old_files", json!({ "path": r"C:\Users\a\AppData\Local\Temp" }), "scan_cleanup_targets"),
             ("organize_apply", local_plan.clone(), "目前工作階段內"),
             ("organize_apply", json!({}), "organize_plan"),
+            ("relocate_apply", relocate.clone(), "relocate_scan"),
         ] {
             let e = check_needs_session(&core, name, &args, true).unwrap_err();
             assert!(e.contains(zh_text), "{name}: {e}");
             assert!(check_needs_session(&core, name, &args, false).is_err(), "{name}");
         }
         // 其他工具（會自己建立或不需要工作階段）不受影響
-        for name in ["scan_overview", "scan_cleanup_targets", "organize_plan", "organize_undo", "start_session", "measure_free", "build_report", "log_action"] {
+        for name in ["scan_overview", "scan_cleanup_targets", "organize_plan", "organize_undo", "start_session", "measure_free", "relocate_scan", "relocate_undo", "build_report", "log_action"] {
             assert!(check_needs_session(&core, name, &json!({}), true).is_ok(), "{name}");
         }
         // 記錄的工作階段資料夾已經不存在（或沒有 baseline.json）也算沒有
@@ -1042,7 +1212,7 @@ mod tests {
         // 有工作階段時交給原本的檢查（清單比對、plan 必須是工作階段資料夾的直接子項目）
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("baseline.json"), "{}").unwrap();
-        for (name, args) in [("clear_folder", json!({ "path": r"C:\x" })), ("clean_old_files", json!({ "path": r"C:\x" })), ("organize_apply", local_plan), ("organize_apply", json!({}))] {
+        for (name, args) in [("clear_folder", json!({ "path": r"C:\x" })), ("clean_old_files", json!({ "path": r"C:\x" })), ("organize_apply", local_plan), ("organize_apply", json!({})), ("relocate_apply", relocate)] {
             assert!(check_needs_session(&core, name, &args, true).is_ok(), "{name}");
         }
         let _ = std::fs::remove_dir_all(&base);
@@ -1281,6 +1451,40 @@ mod tests {
         // 錯誤訊息裡的控制字元換成空白
         let e = check_path_args("scan_git_projects", &json!({ "roots": ["\\\\h\\s\n假說明"] }), true).unwrap_err();
         assert!(!e.contains('\n'), "{e}");
+    }
+
+    #[test]
+    fn relocate_arguments_are_checked_as_strings_before_opening() {
+        for (name, k) in [("relocate_apply", "path"), ("relocate_apply", "destinationParent"), ("relocate_apply", "record"), ("relocate_undo", "record")] {
+            for bad in [r"\\127.0.0.1\nosuchshare\x", r"\\?\UNC\127.0.0.1\x\y", r"\\.\C:\x", "//127.0.0.1/s/x", "relative", r"C:x", r"C:\a:stream"] {
+                assert!(check_path_args(name, &json!({ k: bad }), true).is_err(), "{name}.{k} {bad}");
+            }
+            assert!(check_path_args(name, &json!({ k: r"D:\Moved\x" }), true).is_ok(), "{name}.{k}");
+        }
+        assert!(check_path_args("relocate_apply", &json!({ "destinationParent": r"D:\PROGRA~1" }), true).is_err());
+        // 紀錄只能在工作階段資料夾內，在開啟之前就拒絕
+        for bad in [r"C:\Windows\relocate-20260101-000000-0123abcd.json", r"D:\Moved\.cargo.pcc-relocate.json"] {
+            assert!(relocate_record(bad, false).unwrap_err().contains("inside the sessions folder"), "{bad}");
+        }
+        for (n, ok) in [("relocate-20260101-000000-0123abcd.json", true), ("relocate-scan.json", false), ("relocate-20260101-000000-0123abcd-files.csv", false), ("xrelocate-20260101-000000-0123abcd.json", false)] {
+            assert_eq!(is_relocate_record_name(n), ok, "{n}");
+        }
+    }
+
+    #[test]
+    fn relocate_only_accepts_candidates_from_the_scan() {
+        let data = json!({ "items": [
+            { "Path": r"C:\Users\a\.cargo", "Status": "candidate", "Bytes": 1 },
+            { "Path": r"C:\Users\a\OneDrive", "Status": "blocked" },
+            { "Path": r"C:\Users\a\.rustup", "Status": "moved" },
+        ] });
+        let target = |p: &str| relocate_target(&data, Some(p.into()), false);
+        assert_eq!(target(r"c:\users\A\.cargo").unwrap()["Bytes"], 1);
+        for bad in [r"C:\Users\a\OneDrive", r"C:\Users\a\.rustup", r"C:\Users\a\.cargo\bin", r"C:\Users\a", r"\\127.0.0.1\s\.cargo"] {
+            assert!(target(bad).unwrap_err().contains("not on the list"), "{bad}");
+        }
+        assert!(relocate_target(&data, None, false).is_err());
+        assert!(relocate_target(&Value::Null, Some(r"C:\Users\a\.cargo".into()), false).unwrap_err().contains("relocate_scan"));
     }
 
     #[test]
