@@ -37,7 +37,7 @@ if ($Roots) {
         # GetFullPath 要放在檢查之後：路徑含 ~ 時它會查檔案系統展開短檔名，UNC 會在檢查前就連到外部主機
         $ra = ConvertTo-PccArgPath $r
         $why = Get-PccUnsafePathReason $ra
-        if ($why) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = (Get-PccSkipCode $why) }; continue }
+        if ($why) { if (-not (Test-PccSkipListed $scopeSkipped $r)) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = (Get-PccSkipCode $why); Detail = $why } }; continue }
         $rf = try { [System.IO.Path]::GetFullPath($ra) } catch { $ra }
         if (-not (Test-Path -LiteralPath $rf -PathType Container)) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = 'missing' }; continue }
         $rp = Get-PccResolved $rf
@@ -147,7 +147,7 @@ $result = [ordered]@{
     roots = @($rootInfo)
     # 實際找專案的範圍：default 表示用預設的開發資料夾清單；skippedRoots 是沒有掃的位置（在排除清單、不在本機固定磁碟上、不存在，
     # 或 container-layers：Windows 沙箱／容器的資料，刻意不進入，走訪途中遇到的也列在這裡）
-    scope = [ordered]@{ default = (-not $Roots); roots = @($rootInfo | ForEach-Object Path); skippedRoots = @($scopeSkipped)
+    scope = [ordered]@{ default = (-not $Roots); roots = @($rootInfo | ForEach-Object Path); skippedRoots = @($scopeSkipped | Select-Object Path, Reason)
         excludedNames = @($script:PccGitScanSkipNames); excludedPaths = @($excludedPaths) }
     durationSeconds = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
     projects = $projects.ToArray()
@@ -171,7 +171,7 @@ Save-PccJson $result (Join-Path $SessionDir 'git-projects.json')
 if ($Roots) { Msg '掃描範圍（-Roots 指定）：' 'Scanned (from -Roots):' } else { Msg '掃描範圍（預設的開發資料夾；下載、桌面、OneDrive、暫存、AppData 不掃，其他位置用 -Roots 指定）：' 'Scanned (default developer folders; Downloads, Desktop, OneDrive, temp and AppData are not scanned; use -Roots for other places):' }
 if ($rootInfo) { foreach ($ri in @($rootInfo)) { "  $($ri.Path)" } } elseif ($Roots) { Msg '  （指定的位置都沒有掃描，原因見下方）' '  (none of the given places were scanned; see the reasons below)' } else { Msg '  （沒有找到任何預設的開發資料夾）' '  (none of the default developer folders exist)' }
 foreach ($sk in @($scopeSkipped)) {
-    $why = if ($sk.Reason -eq 'container-layers') { $script:PccNoWalkReason } else { $sk.Reason }
+    $why = if ($sk.Reason -eq 'container-layers') { $script:PccNoWalkReason } elseif ($sk.Reason -eq 'not-local') { Msg "$(Get-PccSkipText $sk.Detail)：$($sk.Detail)" "$(Get-PccSkipText $sk.Detail): $($sk.Detail)" } else { $sk.Reason }
     Msg "  略過：$($sk.Path)（$why）" "  skipped: $($sk.Path) ($why)"
 }
 Msg "找到 $($projects.Count) 個 git 專案（含另外建立的 worktree 與子模組）。" "Found $($projects.Count) git repositories (including linked worktrees and submodules)."

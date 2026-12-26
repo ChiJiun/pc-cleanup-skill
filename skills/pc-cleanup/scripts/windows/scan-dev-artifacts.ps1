@@ -592,7 +592,10 @@ $skippedPaths = New-Object System.Collections.Generic.List[object]
 function Test-PccLocalArg([string]$Path, [string]$Param) {
     # 只用字串補成完整路徑再檢查；不先 GetFullPath（路徑含 ~ 時它會查檔案系統，UNC 會在檢查前就連到外部主機）
     $why = Get-PccUnsafePathReason (ConvertTo-PccArgPath $Path)
-    if ($why) { $skippedPaths.Add([pscustomobject]@{ Param = $Param; Path = $Path; Reason = $why; Code = (Get-PccSkipCode $why) }); return $false }
+    if ($why) {
+        if (-not (Test-PccSkipListed @($skippedPaths | Where-Object { $_.Param -eq $Param }) $Path)) { $skippedPaths.Add([pscustomobject]@{ Param = $Param; Path = $Path; Reason = $why; Code = (Get-PccSkipCode $why) }) }
+        return $false
+    }
     $true
 }
 $Roots = @($Roots | Where-Object { Test-PccLocalArg $_ '-Roots' })
