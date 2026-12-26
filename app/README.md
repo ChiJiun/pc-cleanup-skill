@@ -32,7 +32,7 @@ Download from the [0.3.0 release](https://github.com/ChiJiun/pc-cleanup-skill/re
 
 **Linux.**
 - deb: `sudo apt install ./pc-cleanup-0.3.0-linux-x64.deb`. Python, GTK 3 and WebKitGTK 4.1 are installed as dependencies.
-- AppImage: `chmod +x pc-cleanup-0.3.0-linux-x64.AppImage`, then run it. It needs glibc 2.35 or later and FUSE; without FUSE, add `--appimage-extract-and-run`. In that mode it cannot be added to Claude Desktop automatically, because its location is temporary.
+- AppImage: `chmod +x pc-cleanup-0.3.0-linux-x64.AppImage`, then run it. It needs glibc 2.35 or later, the graphics library `libEGL.so.1` (present on normal desktops; package `libegl1` on Debian and Ubuntu) and FUSE; without FUSE, add `--appimage-extract-and-run`. In that mode it cannot be added to Claude Desktop automatically, because its location is temporary.
 - Keep the AppImage in a fixed place that other users cannot write to. If you move it later, connect Claude Desktop again.
 
 **macOS: first start.** The app has only a free ad-hoc signature and is not notarized by Apple, so macOS blocks it the first time ([Apple's instructions](https://support.apple.com/en-us/102445)):
@@ -146,7 +146,7 @@ Set your account names in `src/funding.ts` (desktop app) and `.github/FUNDING.ym
 
 **Linux**
 - deb：`sudo apt install ./pc-cleanup-0.3.0-linux-x64.deb`，會一起安裝 Python、GTK 3 與 WebKitGTK 4.1。
-- AppImage：先 `chmod +x pc-cleanup-0.3.0-linux-x64.AppImage` 再執行。需要 glibc 2.35 以上與 FUSE；沒有 FUSE 時加上 `--appimage-extract-and-run`，但這樣執行時位置是暫時的，不能一鍵加入 Claude Desktop。
+- AppImage：先 `chmod +x pc-cleanup-0.3.0-linux-x64.AppImage` 再執行。需要 glibc 2.35 以上、顯示用的 `libEGL.so.1`（一般桌面都有；Debian、Ubuntu 的套件是 `libegl1`）與 FUSE；沒有 FUSE 時加上 `--appimage-extract-and-run`，但這樣執行時位置是暫時的，不能一鍵加入 Claude Desktop。
 - AppImage 請放在固定、其他使用者不能寫入的位置；之後搬動的話要重新連結 Claude Desktop。
 
 **macOS 第一次開啟**：程式只有免費的 ad-hoc 簽章，沒有經過 Apple 公證，所以第一次會被 macOS 擋下（[Apple 的說明](https://support.apple.com/zh-tw/guide/mac-help/mh40616/mac)）：

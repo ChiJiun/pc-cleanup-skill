@@ -173,10 +173,11 @@ jobs:
         with:
           name: pc-cleanup-${{ needs.build.outputs.version }}-linux-x64
           path: pkg
-      - name: 安裝虛擬螢幕與 FUSE
+      # AppImage 不含顯示驅動的 libEGL（一般桌面都有，runner 沒有）
+      - name: 安裝虛擬螢幕、FUSE 與 libEGL
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb fuse3 imagemagick
+          sudo apt-get install -y xvfb fuse3 imagemagick libegl1
       - name: 一般執行（FUSE 掛載）
         run: |
           app="$PWD/pkg/pc-cleanup-$VERSION-linux-x64.AppImage"

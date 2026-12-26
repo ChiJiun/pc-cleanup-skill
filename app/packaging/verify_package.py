@@ -98,8 +98,9 @@ class Package:
             root.mkdir()
             victim = root / "a.txt"
             victim.write_text("x")
+            os.utime(victim, (time.time() - 86400,) * 2)  # 剛改過的檔案不會排進計畫
             v, code = self.cli("organize_plan", "--session", session, "--json", json.dumps({"root": str(root)}))
-            check(code == 0, "organize_plan", v)
+            check(code == 0 and v["data"]["rows"], "organize_plan", v)
             tool, args = "organize_apply", {"plan": v["data"]["planFile"], "apply": True}
         else:
             for d in (".cache/pip/http", "Library/Caches/pip/http"):
@@ -118,7 +119,8 @@ class Package:
             if WINDOWS:
                 # MessageBoxW 沒有逾時：還在等代表沒有自己當成同意
                 time.sleep(15)
-                check(p.poll() is None, "確認視窗在等使用者")
+                out.seek(0)
+                check(p.poll() is None, "確認視窗在等使用者", out.read().decode(errors="replace"))
                 self.screenshot("dialog")
                 p.kill()
                 p.wait(30)
