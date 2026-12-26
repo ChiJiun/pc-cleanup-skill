@@ -23,10 +23,12 @@ function Add-Item {
     })
 }
 function Measure-Folder {
-    # 回傳 @{ Status; Bytes; Measure }；資料夾本身讀不到時為 needs-admin
+    # 回傳 @{ Status; Bytes; Measure; Skipped }；資料夾本身讀不到時為 needs-admin。
+    # Skipped：裡面有刻意不進入的 Windows 容器資料時的說明（這時大小是下限），否則是空字串
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return @{ Status = 'absent'; Bytes = $null; Measure = 'measured' } }
     $r = Invoke-PccWalk -Root $Path
+    if ($r.NotEntered.Count) { return @{ Status = 'partial'; Bytes = $r.Bytes; Measure = 'lower-bound'; Skipped = " $($r.NotEntered[0]): $script:PccNoWalkReason" } }
     if ($r.Dirs -eq 0) { return @{ Status = $(if ($isAdmin) { 'error' } else { 'needs-admin' }); Bytes = $null; Measure = 'measured' } }
     if ($r.Errors -gt 0) { return @{ Status = 'partial'; Bytes = $r.Bytes; Measure = 'lower-bound' } }
     @{ Status = 'ok'; Bytes = $r.Bytes; Measure = 'measured' }
@@ -47,14 +49,14 @@ $adminShell = Msg '在開始功能表搜尋「終端機」，按右鍵選「以�
 $m = Measure-Folder (Join-Path $sd 'Windows.old')
 Add-Item 'windows-old' (Msg '先前的 Windows 安裝（Windows.old）' 'Previous Windows installation (Windows.old)') (Join-Path $sd 'Windows.old') $m.Bytes $m.Status $m.Measure `
     (Msg "$storageSteps，勾選「先前的 Windows 安裝」；或用磁碟清理的「清理系統檔」。" "$storageSteps, select ""Previous Windows installation(s)""; or Disk Cleanup > Clean up system files.") `
-    (Msg '刪除後就不能退回前一版 Windows。Windows 會在升級一段時間後自動移除。不要直接刪資料夾（權限與連結很複雜）。' 'Once removed you cannot go back to the previous Windows version. Windows removes it automatically some time after the upgrade. Do not delete the folder by hand (permissions and links are complex).') `
-    $(if ($m.Status -in 'needs-admin', 'partial') { Msg '在檔案總管對資料夾按右鍵 > 內容可看到大小；或用「設定 > 系統 > 儲存空間 > 暫存檔案」查看。' 'Right-click the folder in File Explorer > Properties to see its size, or check Settings > System > Storage > Temporary files.' } else { '' })
+    ((Msg '刪除後就不能退回前一版 Windows。Windows 會在升級一段時間後自動移除。不要直接刪資料夾（權限與連結很複雜）。' 'Once removed you cannot go back to the previous Windows version. Windows removes it automatically some time after the upgrade. Do not delete the folder by hand (permissions and links are complex).') + $m.Skipped) `
+    $(if (-not $m.Skipped -and $m.Status -in 'needs-admin', 'partial') { Msg '在檔案總管對資料夾按右鍵 > 內容可看到大小；或用「設定 > 系統 > 儲存空間 > 暫存檔案」查看。' 'Right-click the folder in File Explorer > Properties to see its size, or check Settings > System > Storage > Temporary files.' } else { '' })
 foreach ($u in @(@{ id = 'windows-bt'; dir = '$WINDOWS.~BT' }, @{ id = 'windows-ws'; dir = '$WINDOWS.~WS' })) {
     $p = Join-Path $sd $u.dir
     $m = Measure-Folder $p
     Add-Item $u.id (Msg "Windows 升級暫存（$($u.dir)）" "Windows upgrade temp files ($($u.dir))") $p $m.Bytes $m.Status $m.Measure `
         (Msg "$storageSteps，勾選「暫存 Windows 安裝檔案」或「Windows 升級記錄檔」；或用磁碟清理的「清理系統檔」。" "$storageSteps, select ""Temporary Windows installation files"" or ""Windows upgrade log files""; or Disk Cleanup > Clean up system files.") `
-        (Msg '升級或安裝功能更新時留下的暫存。升級正在進行（例如等待重新開機）時不要清。' 'Temporary files left by upgrades or feature updates. Do not clean while an upgrade is in progress (for example, waiting for a restart).') `
+        ((Msg '升級或安裝功能更新時留下的暫存。升級正在進行（例如等待重新開機）時不要清。' 'Temporary files left by upgrades or feature updates. Do not clean while an upgrade is in progress (for example, waiting for a restart).') + $m.Skipped) `
         $(if ($m.Status -in 'needs-admin', 'partial') { Msg '用「設定 > 系統 > 儲存空間 > 暫存檔案」查看大小。' 'Check the size in Settings > System > Storage > Temporary files.' } else { '' })
 }
 

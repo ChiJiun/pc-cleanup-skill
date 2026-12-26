@@ -115,7 +115,7 @@
 
 ## 開發產物與 AI 工作區（`scan-dev-artifacts.ps1`）
 
-一律不自動清理（不在 `clear-folder`／`clean-old-files` 的白名單裡）。標示 `InUse` 的項目不能動。`dev-artifacts.json` 每一項都有 `Method`（建議做法）與 `CheckBefore`（刪除前要確認的事）。git 專案裡的建置產物也會列出（`InGitRepo`、`GitRepo`）；`scan-git-projects.ps1` 也列出同一路徑時，`build-report.ps1` 只顯示一次（在 Git 專案表格）、大小只算一次。程式自己管理的位置（暫存以外的 `AppData`、`~\.vscode`、`~\.codex`、`~\go` 等）不列出；但裡面若有 git 專案（例如 Codex worktree），專案裡的產物會列出，標 `Extra.toolManagedLocation`、風險至少 B。這可能是其他程式或外掛自己的 git clone，刪除後該程式可能要重新安裝；刪除前要確認程式沒有在用。`-Roots` 指到不存在的資料夾時，會記在 `skippedPaths`（`Code` 是 `missing`）。兩支腳本都不執行 git、也不開啟 `.git` 裡的檔案；是否已推送由使用者自己確認。
+一律不自動清理（不在 `clear-folder`／`clean-old-files` 的白名單裡）。標示 `InUse` 的項目不能動。`dev-artifacts.json` 每一項都有 `Method`（建議做法）與 `CheckBefore`（刪除前要確認的事）。git 專案裡的建置產物也會列出（`InGitRepo`、`GitRepo`）；`scan-git-projects.ps1` 也列出同一路徑時，`build-report.ps1` 只顯示一次（在 Git 專案表格）、大小只算一次。程式自己管理的位置（暫存以外的 `AppData`、`~\.vscode`、`~\.codex`、`~\go` 等）不列出；但裡面若有 git 專案（例如 Codex worktree），專案裡的產物會列出，標 `Extra.toolManagedLocation`、風險至少 B。這可能是其他程式或外掛自己的 git clone，刪除後該程式可能要重新安裝；刪除前要確認程式沒有在用。`-Roots` 指到不存在的資料夾時，會記在 `skippedPaths`（`Code` 是 `missing`）；Windows 沙箱／容器的資料也記在這裡，`Code` 是 `container-layers`（見「已知陷阱」）。兩支腳本都不執行 git、也不開啟 `.git` 裡的檔案；是否已推送由使用者自己確認。
 
 | 項目 | 等級 | 建議做法 | 注意事項 |
 |---|---|---|---|
@@ -130,10 +130,11 @@
 | Claude Code 暫存 session（`%TEMP%\claude\<專案>\<session id>`） | B | 一次刪一個已結束的 session 資料夾 | 標題與專案取自 `~\.claude\projects\<專案>\<session id>.jsonl` 的 `customTitle`／`aiTitle` 與 `cwd`。有程序指向它，或暫存、對話紀錄最近有寫入，就視為使用中。`Extra.containsGitRepos` 不是空的（一般專案、worktree、bare repo 或 `.git` 是連結），刪除前由使用者確認每個專案都已推送（只在本機的提交刪掉就沒了；掃描不執行 git）；worktree 由使用者先用 `git worktree remove` 移除（未提交的變更會遺失）。`Extra.unreadableDirs` 大於 0 時，不能確定裡面沒有 git 專案 |
 | Codex 任務（`文件\Codex\<日期>\<任務>`） | B | 把 `outputs` 裡要用的成果搬走後刪除任務資料夾 | `work` 常有大型的中間映像檔。大小是實際佔用（稀疏映像只算實際配置的空間）。`Extra.containsGitRepos` 的規則同上 |
 | Claude／ChatGPT／Codex 的 Microsoft Store 版快取（`Packages\<程式>\LocalCache\...\Cache`、`Code Cache`、`GPUCache` 等） | A | 關閉程式後刪除快取內容 | 只列實際存在且至少 50 MB 的資料夾。有 `scan-app-data.ps1` 時，`AppData\Roaming`／`AppData\Local` 裡的同類快取由它找出；沒有時這支腳本也會看 `AppData\Roaming\Claude`、`ChatGPT`、`Cursor` |
-| 大型映像與封存（`.img`、`.iso`、`.vhd(x)`、`.vmdk`、`.qcow2`、`.wim`、1 GB 以上的 `.zip`／`.7z`） | B | 確認不再需要後刪除，或搬到外接硬碟 | 大小是實際佔用（`GetCompressedFileSizeW`），稀疏檔的名目大小在 `Extra.nominalBytes`。WSL（含交換檔）、Docker、Hyper-V、Windows 容器、Claude 桌面版虛擬機、掛載中或被獨占開啟的虛擬磁碟列在 `excludedImages`，不能刪。通常大到放不進資源回收筒：**永久刪除，要另外確認** |
+| 大型映像與封存（`.img`、`.iso`、`.vhd(x)`、`.vmdk`、`.qcow2`、`.wim`、1 GB 以上的 `.zip`／`.7z`） | B | 確認不再需要後刪除，或搬到外接硬碟 | 大小是實際佔用（`GetCompressedFileSizeW`），稀疏檔的名目大小在 `Extra.nominalBytes`。WSL（含交換檔）、Docker、Hyper-V、Claude 桌面版虛擬機、掛載中或被獨占開啟的虛擬磁碟列在 `excludedImages`，不能刪。通常大到放不進資源回收筒：**永久刪除，要另外確認** |
 
 ## 已知陷阱
 
+- **Windows 沙箱／容器的資料（`C:\ProgramData\Microsoft\Windows\Containers`）**：列舉裡面的資料夾會讓 `wcifs.sys` 洩漏核心記憶體，重新啟動才會釋放，所以腳本都不進入，大小沒有計入，結果與報告會說明。不要自己去量它的大小，也不要遞迴列舉 `C:\` 或 `C:\ProgramData` 而不排除它。它不是清理項目：由 Windows 管理，不要手動刪除裡面的東西。詳見 windows-guide.md。
 - **Junction／符號連結**：使用者常把大資料夾搬到 D 槽，在 C 槽留下 junction。從 C 槽路徑量到的大小其實在 D 槽，清掉釋放的也是 D 槽。`scan-cleanup-targets.ps1` 會標出實際位置，`Get-PccDirStats` 不會跟隨子層 junction。
 - **最後存取時間不可靠**：掃描本身會更新資料夾的存取時間，不能用來判斷「最近有沒有在用」。改看檔案的最後修改時間、程式設定檔或使用紀錄。
 - **同時寫入抵銷**：清理期間其他程式（AI 工具、下載、編譯）持續寫入時，磁碟可用空間的差值會小於實際清掉的量。報告時要說明。

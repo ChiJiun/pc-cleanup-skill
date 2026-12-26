@@ -229,6 +229,18 @@ if ($orgLogs.Count) {
 
 # ---- 掃描摘要 ----
 A ('<h2>{0}</h2>' -f (Msg '六、掃描摘要' '6. Scan summary'))
+# 刻意沒掃的位置（Windows 沙箱／容器的資料）：幾支掃描都可能記到同一個位置，依路徑只列一次；沒有遇到時不顯示。
+# 去重只比對字串，不用 Get-PccReportKey：GetFullPath 遇到 ~ 會查檔案系統
+$noWalk = [ordered]@{}
+$noWalkRows = @(
+    foreach ($src in $large, $targets, $appData, $apps) { if ($src) { $src.skippedRoots | Where-Object { $_ -and $_.Code -eq 'container-layers' } } }
+    if ($dev) { $dev.skippedPaths | Where-Object { $_ -and $_.Code -eq 'container-layers' } }
+    if ($gitProj -and $gitProj.scope) { $gitProj.scope.skippedRoots | Where-Object { $_ -and $_.Reason -eq 'container-layers' } }
+)
+foreach ($n in $noWalkRows) { $noWalk[("$($n.Path)" -replace '^\\\\\?\\', '').TrimEnd('\').ToLowerInvariant()] = $n.Path }
+if ($noWalk.Count) {
+    A ('<p class="note"><b>{0}</b>{1}<br>{2}</p>' -f (Enc (Msg '沒有掃的位置：' 'Not scanned: ')), ((@($noWalk.Values) | ForEach-Object { "<code>$(Enc $_)</code>" }) -join ', '), (Enc $script:PccNoWalkReason))
+}
 if ($targets -and $targets.targets) {
     A ('<h3>{0}</h3><div class="tbl"><table><thead><tr><th>{1}</th><th>{2}</th><th>{3}</th><th>{4}</th><th>{5}</th></tr></thead><tbody>' -f (Msg '暫存與快取（掃描當下）' 'Temp files and caches (at scan time)'), (Msg '項目' 'Item'), (Msg '風險' 'Risk'), (Msg '大小' 'Size'), (Msg '實際位置' 'Real location'), (Msg '建議做法' 'Suggested method'))
     foreach ($t in ($targets.targets | Select-Object -First 20)) { A ("<tr><td>{0}</td><td>{1}</td><td class=""num"">{2}</td><td><code>{3}</code></td><td>{4}</td></tr>" -f (Enc $t.Name), (Enc $t.Risk), (Enc (Sz $t.Bytes)), (Enc $t.RealPath), (Enc $t.Method)) }

@@ -50,12 +50,14 @@ class Mounts(Base):
             self.assertTrue(MountTable(ms).is_point("/system/volumes/DATA"))  # 不分大小寫
 
     def test_resolve_stops_before_network(self):
-        t = MountTable([*MountTable.load().mounts, Mount(self.path("net"), "nfs")])
         os.symlink(self.path("net/x"), self.path("l"))
-        for p in ("net", "l", "net/../net/x"):
-            with self.assertRaises(fsutil.ResolveError) as cm:
-                fsutil.resolve_local(self.path(p), t)
-            self.assertEqual(cm.exception.code, "not-local")
+        # 9p 是 WSL 的 /mnt/<磁碟>：從那裡走訪 Windows 磁碟會讓 Windows 的 wcifs.sys 洩漏核心記憶體，一定要擋下
+        for fstype in ("nfs", "9p"):
+            t = MountTable([*MountTable.load().mounts, Mount(self.path("net"), fstype)])
+            for p in ("net", "l", "net/../net/x"):
+                with self.assertRaises(fsutil.ResolveError) as cm:
+                    fsutil.resolve_local(self.path(p), t)
+                self.assertEqual(cm.exception.code, "not-local")
 
     def test_resolve(self):
         t = MountTable.load()
