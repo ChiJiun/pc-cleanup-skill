@@ -128,8 +128,8 @@ try {
     foreach ($d in 's', 'c', 'o', 'm', 'out') { New-Item -ItemType Directory -Path (Join-Path $lw $d) -Force | Out-Null }
     $lwS = Join-Path $lw 's'; $lwLog = Join-Path $lwS 'actions.jsonl'
     $lwFiles = @((Join-Path $lw 'c\a.tmp'), (Join-Path $lw 'o\old.tmp'), (Join-Path $lw 'm\doc.txt'), (Join-Path $lw 'out\other.jsonl'))
-    foreach ($f in $lwFiles) { [IO.File]::WriteAllText($f, 'x') }
-    (Get-Item -LiteralPath $lwFiles[1]).LastWriteTime = (Get-Date).AddDays(-30)
+    function Reset-LwFiles { foreach ($f in $lwFiles) { [IO.File]::WriteAllText($f, 'x') }; (Get-Item -LiteralPath $lwFiles[1]).LastWriteTime = (Get-Date).AddDays(-30) }
+    Reset-LwFiles
     $lwPlan = Join-Path $lw 'plan.csv'
     [pscustomobject]@{ Action = 'Move'; Source = $lwFiles[2]; Dest = (Join-Path $lw 'm\Docs\doc.txt'); Keep = ''; Reason = 'test' } | Export-Csv -LiteralPath $lwPlan -Encoding UTF8 -NoTypeInformation -WarningAction SilentlyContinue
     $lwCmds = [ordered]@{
@@ -140,6 +140,7 @@ try {
     function Test-LogRefused([string]$Label, [string]$Sess, [string]$Expect) {
         $ErrorActionPreference = 'Continue'
         foreach ($name in $lwCmds.Keys) {
+            Reset-LwFiles   # 每次重建，前一支腳本壞掉時不會連帶影響後面的結果
             $o = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) -SessionDir $Sess @($lwCmds[$name]) -Apply 2>&1 | Out-String
             $code = $LASTEXITCODE
             # 錯誤訊息會依視窗寬度換行，PowerShell 7 還會加上色碼與「|」：都去掉再比對
@@ -183,6 +184,36 @@ try {
         Assert ($lwLeft -eq 0 -and @(Read-PccActions $lwS).Count -eq 3) "紀錄寫得進去時照常執行並各記一筆（剩 $lwLeft 個檔案）"
         Assert (@(Get-ChildItem -LiteralPath $lwS -Filter 'pcc-write-test*' -Force).Count -eq 0) '檢查用的檔案沒有留下來'
     } finally { Pop-Location }
+
+    Write-Host '== 工作階段資料夾和要處理的位置重疊時不動手 =='
+    $ov = Join-Path $work 'ov'; $ovT = Join-Path $ov 't'; $ovS = Join-Path $ovT 's'; $ovJ = Join-Path $ov 'j'; $ovPlan = Join-Path $ov 'plan.csv'
+    New-Item -ItemType Directory -Path $ov | Out-Null
+    function Reset-Ov {
+        foreach ($d in $ovT, (Join-Path $ov 'moved')) { if (Test-Path -LiteralPath $d) { Remove-PccTree $d } }
+        foreach ($f in 'a.tmp', 's\actions.jsonl', 's\organize-log-1.csv', 's\sub\b.tmp') {
+            $p = Join-Path $ovT $f; New-Item -ItemType Directory -Path (Split-Path $p) -Force | Out-Null
+            [IO.File]::WriteAllText($p, "prior $f"); (Get-Item -LiteralPath $p).LastWriteTime = (Get-Date).AddDays(-30)
+        }
+    }
+    function Get-OvState { (@(Get-ChildItem -LiteralPath $ov -Recurse -Force -File | Where-Object { $_.FullName -ne $ovPlan -and -not $_.FullName.StartsWith($ovJ + '\') } | Sort-Object FullName | ForEach-Object { $_.FullName + '=' + [IO.File]::ReadAllText($_.FullName) }) -join '|') }
+    function Test-Overlap([string]$Label, [string]$Sess, [string]$Target, [switch]$DryRun) {
+        $ErrorActionPreference = 'Continue'
+        foreach ($name in 'clear-folder.ps1', 'clean-old-files.ps1', 'organize-apply.ps1') {
+            Reset-Ov; $before = Get-OvState
+            [pscustomobject]@{ Action = 'Move'; Source = $Target; Dest = (Join-Path $ov 'moved\x'); Keep = ''; Reason = 'test' } | Export-Csv -LiteralPath $ovPlan -Encoding UTF8 -NoTypeInformation -WarningAction SilentlyContinue
+            $a = @('-SessionDir', $Sess) + $(if ($name -eq 'organize-apply.ps1') { @('-Plan', $ovPlan) } else { @('-Path', $Target) }) + $(if (-not $DryRun) { '-Apply' })
+            $o = & $ps -NoProfile -ExecutionPolicy Bypass -File (Join-Path $scripts $name) @a 2>&1 | Out-String
+            $code = $LASTEXITCODE; $flat = $o -replace '\x1b\[[\d;]*m', '' -replace '[\s|]', ''
+            $want = if ($DryRun) { $code -eq 0 -and $flat -match '注意：加上-Apply會被拒絕' -and $flat -match '試跑模式' } else { $code -eq 1 -and $flat -match '拒絕執行，什麼都沒有改動' -and $flat -match '在別的位置建立' }
+            Assert ($want -and (Get-OvState) -eq $before) "${Label}：$name $(if ($DryRun) { '試跑會提醒' } else { '拒絕執行' })，檔案與先前的紀錄都沒變（結束代碼 $code）"
+        }
+    }
+    Test-Overlap '工作階段資料夾在目標裡' $ovS $ovT
+    Test-Overlap '工作階段資料夾就是目標' $ovS $ovS
+    Test-Overlap '目標在工作階段資料夾裡' $ovS (Join-Path $ovS 'sub')
+    New-Item -ItemType Junction -Path $ovJ -Target $ovS | Out-Null
+    try { Test-Overlap '工作階段資料夾用 junction 指到目標裡' $ovJ $ovT } finally { cmd /c rmdir "$ovJ" }
+    Test-Overlap '工作階段資料夾在目標裡' $ovS $ovT -DryRun
 
     Write-Host '== clear-folder 不跟進 junction，唯讀檔也能清 =='
     $outside = Join-Path $work 'outside'; New-Item -ItemType Directory -Path $outside | Out-Null
@@ -911,6 +942,8 @@ try {
         $p = Join-Path $work "fakeprofile-hf-$c"; $h = Join-Path $p '.cache\huggingface'
         New-FakeFile (Join-Path $h 'token') 10
         New-FakeFile (Join-Path $h 'datasets\mine\a.arrow') 2048
+        New-FakeFile (Join-Path $h 'datasets\mine-1.0.0\a.arrow') 2048 400
+        New-FakeFile (Join-Path $h 'datasets\mine-2.0.0\a.arrow') 2048
         New-FakeFile (Join-Path $h 'xet\a.bin') 2048
         New-FakeFile (Join-Path $p '.cache\othertool\a.bin') 2048
         if ($c -eq 'small') { New-FakeFile (Join-Path $h 'hub\m.bin') 2048 }
@@ -920,7 +953,10 @@ try {
             Run 'scan-cleanup-targets.ps1' @('-SessionDir', $hs, '-SkipToolQueries') | Out-Null
             Run 'scan-app-data.ps1' @('-SessionDir', $hs, '-MinCacheMB', '0', '-MinOldVersionMB', '0') | Out-Null
         } finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
-        $all = @((Read-PccJson (Join-Path $hs 'app-data.json')).caches | Where-Object { $_.Rule -eq 'dot-cache' })
+        $hd = Read-PccJson (Join-Path $hs 'app-data.json')
+        $hv = @($hd.oldVersions | Where-Object { $_.Path -like '*\datasets\mine-1.0.0' })
+        Assert ($hv.Count -eq 1 -and $hv[0].Method -match '不要用腳本清' -and $hv[0].Method -notmatch '再刪除') "datasets 裡的舊版本也不建議刪除（hub：$c）"
+        $all = @($hd.caches | Where-Object { $_.Rule -eq 'dot-cache' })
         $list = @($all | Where-Object { $_.Path -like '*huggingface*' })
         $names = (@($list | ForEach-Object { Split-Path $_.Path -Leaf } | Sort-Object) -join ',')
         $want = if ($c -eq 'small') { 'datasets,hub,xet' } else { 'datasets,xet' }

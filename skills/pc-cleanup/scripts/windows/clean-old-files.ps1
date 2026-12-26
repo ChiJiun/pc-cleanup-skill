@@ -18,7 +18,8 @@ $root = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\')
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason）；送資源回收筒時允許個人資料夾，因為可以還原
 $unsafe = Get-PccTargetUnsafeReason $root $(if ($Recycle) { 'Recycle' } else { 'Delete' })
 if ($unsafe) { throw (Msg "拒絕清理這個位置：$root（$unsafe）。這支腳本只用在暫存檔與快取資料夾，不能用在系統、程式或個人資料夾。" "Refusing to clean this location: $root ($unsafe). This script is only for temp and cache folders, not system, program or personal folders.") }
-if ($Apply) { Assert-PccLogWritable $SessionDir }
+# 工作階段資料夾在目標裡面時直接拒絕，不改成跳過它：跳過要在列舉檔案與刪除空資料夾時都認得出它的各種寫法（junction、短檔名），容易漏
+if ($Apply) { Assert-PccLogWritable $SessionDir $root } else { Show-PccSessionConflict $SessionDir $root }
 $cut = (Get-Date).AddDays(-$OlderThanDays)
 
 $candidates = New-Object System.Collections.Generic.List[System.IO.FileInfo]

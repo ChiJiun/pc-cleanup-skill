@@ -99,6 +99,8 @@ foreach ($root in @($L, $R, $LL) | Where-Object { $_ -and (Test-Path -LiteralPat
         })
     }
 }
+# Hugging Face 的 datasets：快取與舊版本兩段共用同一個說明
+$hfDatasetsMethod = Msg '可能有自己錄製或處理過的資料，不一定能重新下載。不要用腳本清，由使用者逐一確認後自己處理' 'May hold data the user recorded or processed, which cannot always be downloaded again. Do not clear it with a script; the user checks each item and handles it'
 # .cache 底下的每個子資料夾都是某個工具的快取（XDG 慣例）
 $dotCache = Join-Path $U '.cache'
 if (Test-Path -LiteralPath $dotCache) {
@@ -111,7 +113,7 @@ if (Test-Path -LiteralPath $dotCache) {
             $w = Invoke-PccWalk -Root $x.FullName
             if ($w.Bytes -lt ([int64]$MinCacheMB * 1MB)) { continue }
             $method = if (-not $isHf) { Msg "$($d.Name) 的快取：優先用該工具自己的清除指令；沒有的話確認沒在使用後 clear-folder.ps1" "Cache of $($d.Name): prefer the tool's own clean command; otherwise make sure it is not in use, then clear-folder.ps1" }
-                elseif ($x.Name -eq 'datasets') { Msg '可能有自己錄製或處理過的資料，不一定能重新下載。不要用腳本清，由使用者逐一確認後自己處理' 'May hold data the user recorded or processed, which cannot always be downloaded again. Do not clear it with a script; the user checks each item and handles it' }
+                elseif ($x.Name -eq 'datasets') { $hfDatasetsMethod }
                 else { Msg "單獨確認後 clear-folder.ps1，之後要重新下載。只清這個 $($x.Name)，不要清整個 huggingface 資料夾（裡面有登入 token）" "clear-folder.ps1 after a separate confirmation; it must be downloaded again. Clear only this $($x.Name) folder, never the whole huggingface folder (it holds the login token)" }
             $caches.Add([pscustomobject]@{
                 Path = $x.FullName; Display = (Get-Rel $x.FullName); App = $d.Name; AppFolder = $d.FullName; Bytes = [int64]$w.Bytes; Files = [int64]$w.Files
@@ -162,7 +164,7 @@ foreach ($par in ($parents | Select-Object -Unique)) {
                 Path = $o.Dir.FullName; Display = (Get-Rel $o.Dir.FullName); Version = $o.Ver; Newest = $newest.Dir.Name; NewestVersion = $newest.Ver
                 Bytes = [int64]$w.Bytes; Files = [int64]$w.Files; LastWrite = $o.Dir.LastWriteTime.ToString('yyyy-MM-dd')
                 Rule = 'old-version'; Risk = 'B'; RunningApps = @(Get-RunningFrom $app); Hint = (Get-Hint $o.Dir.FullName)
-                Method = (Msg "有較新的 $($newest.Dir.Name)，這個版本超過 $UnusedDays 天沒有任何檔案變動；確認不再使用舊版後再刪除（優先用程式自己的移除功能）" "A newer $($newest.Dir.Name) exists and no file here changed in $UnusedDays days; delete it only after confirming the old version is no longer used (prefer the app's own removal feature)")
+                Method = $(if ($o.Dir.FullName -match '\\\.cache\\huggingface\\datasets\\') { $hfDatasetsMethod } else { Msg "有較新的 $($newest.Dir.Name)，這個版本超過 $UnusedDays 天沒有任何檔案變動；確認不再使用舊版後再刪除（優先用程式自己的移除功能）" "A newer $($newest.Dir.Name) exists and no file here changed in $UnusedDays days; delete it only after confirming the old version is no longer used (prefer the app's own removal feature)" })
             })
         }
     }
