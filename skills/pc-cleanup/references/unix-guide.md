@@ -11,11 +11,12 @@ The macOS part has been tested only on GitHub's virtual machines, not on a real 
 The script needs Python 3.9 or later and nothing else; there is no package to install. Check first:
 
 ```bash
+command -v python3    # which python3 would run; prints nothing if there is none
 xcode-select -p       # macOS only: prints a path if Apple's developer tools are installed
-python3 --version
+python3 --version     # on macOS, only after the check below
 ```
 
-- **macOS**: `/usr/bin/python3` belongs to Apple's developer tools ([Python docs](https://docs.python.org/3/using/mac.html)). If `xcode-select -p` fails and no other Python is installed, running `python3` only opens an install window, so do not run it.
+- **macOS**: `/usr/bin/python3` belongs to Apple's developer tools ([Python docs](https://docs.python.org/3/using/mac.html)). If `command -v python3` prints `/usr/bin/python3` and `xcode-select -p` fails, running `python3` only opens an install window, so do not run it. If it prints another path (Homebrew, python.org), that is a separately installed Python and is fine to run.
 - If there is no Python 3.9 or later, stop and ask the user to install it themselves: on macOS with `xcode-select --install` (Command Line Tools for Xcode) or from [python.org](https://www.python.org/downloads/); on Linux with the distribution's package manager. **Never install it for them.** A newer version may already be there under its own name, such as `python3.12`.
 - Until then you may look around with read-only commands such as `df -h`, but do not clean anything by hand as a replacement for the script.
 
@@ -85,7 +86,7 @@ python3 scripts/unix/pc_cleanup.py trash --session-dir "$S" --path "$HOME/Downlo
 ```
 
 - **`clear-folder` and `clean-old-files` delete permanently.** Say so when you ask. For a category B item, confirm it separately.
-- **`trash`** handles three kinds of items: caches and temp files, recognized build artifacts (`node_modules`, `target`, venv and so on), and items inside Downloads, Desktop, Documents, Pictures, Music and Movies / Videos. It refuses items on another disk than the Trash and never copies or deletes instead. No space is freed until the Trash is emptied; the user does that themselves, and it is permanent.
+- **`trash`** handles three kinds of items: caches and temp files, recognized build artifacts (`node_modules`, `target`, venv and so on), and items inside Downloads, Desktop, Documents, Pictures, Music and Movies / Videos. On macOS, items in Desktop and Documents are refused when iCloud appears to sync these folders; if the script cannot tell, it prints a note, and the user should check first. It refuses items on another disk than the Trash and never copies or deletes instead. No space is freed until the Trash is emptied; the user does that themselves, and it is permanent.
 - **Temp files**: `/tmp` as a whole is refused; only single folders inside it that belong to the user are accepted. On macOS the user's temp folder also works: `clean-old-files --path "$TMPDIR" --exclude-top-level 'claude*'`. `clean-old-files` keeps a file if either its modification time or its change time is recent, so files that were just unpacked or moved there stay.
 - **Claude Code temp** (`/tmp/claude-<uid>`): only a single ended session folder, `/tmp/claude-<uid>/<project>/<session id>`.
 - `--process-names` aborts if one of these programs is running. For known caches the owning app is checked even without it, and so are programs whose working folder is inside the target.
@@ -132,9 +133,9 @@ Risk levels: **A** = cache / temp, rebuilds automatically; **B** = needs the use
 |---|---|---|
 | 0 | Success, or the dry run finished | |
 | 1 | Partly done or failed, including a permanent deletion interrupted halfway (logged as `partial`) | Read the message and `actions.jsonl`, and tell the user which items are left |
-| 2 | Wrong options, or refused by a safety rule | Fix the option, or tell the user why it was refused |
+| 2 | Wrong options, or refused by a safety rule; that item was not touched. One exception: the files were deleted but the log could not be written afterwards; the message then starts with "Deleted" | Fix the option, or tell the user why it was refused. In the exception, tell the user what the message says was deleted |
 | 3 | The related app is running or using the folder; nothing was changed for that item | Ask the user to close it, then start again from the dry run |
-| 130 | Interrupted (Ctrl+C, `kill`, terminal closed). `clear-folder` and `clean-old-files`: nothing was deleted. `trash`: items already moved stay in the Trash, the rest were not started | Check `actions.jsonl` before running it again |
+| 130 | Interrupted (Ctrl+C, `kill`, terminal closed). Usually nothing was deleted; with `trash`, items already moved stay in the Trash. Go by `actions.jsonl` | Read `actions.jsonl` before running it again |
 
 `trash` with several paths returns one code for all of them, so read the message for each item.
 
@@ -146,6 +147,8 @@ Risk levels: **A** = cache / temp, rebuilds automatically; **B** = needs the use
 - `pending` entries logged with `log-action` are simply items the user wants to do later.
 
 ## Undo
+
+Before any `mv -n` command below, make sure nothing exists at the original location (`ls -ld <original path>` must fail). If a folder is there again, `mv` moves the item **into** that folder instead; ask the user what to do with it first.
 
 - `trash` on Linux: Restore in the file manager's Trash, or the `mv -n` command in `undoHint`.
 - `trash` on macOS: use the `mv -n` command in `undoHint`. Finder's Put Back does not work for these items.

@@ -193,7 +193,7 @@ def read_json(session: str, name: str):
 
 def open_session(path: str | None) -> str:
     """檢查工作階段資料夾：必須是自己擁有、其他人不能寫入的真實資料夾（不是符號連結）。"""
-    if not path:
+    if not path or not path.strip():
         raise PccError(msg("需要 --session-dir。請先執行 new-session 取得工作階段資料夾。",
                            "--session-dir is required. Run new-session first to create a session folder."))
     path = norm(os.path.abspath(path))
@@ -231,6 +231,28 @@ def create_session(root: str | None = None) -> str:
 
 # ---- actions.jsonl ----
 
+def _open_log(session: str, extra: int = 0) -> int:
+    flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
+    return os.open(os.path.join(session, "actions.jsonl"), flags | extra, 0o600)
+
+
+def require_log(session: str | None) -> None:
+    """真的要刪除或搬移之前呼叫：確認紀錄寫得進去，否則拒絕。沒有紀錄就不動手。"""
+    if not session:
+        raise PccError(msg("沒有工作階段資料夾，無法留下紀錄，所以不執行。", "There is no session folder to log to, so nothing was done."))
+    path = os.path.join(session, "actions.jsonl")
+    try:
+        fd = _open_log(session, os.O_NONBLOCK)  # 用和寫紀錄相同的方式開啟；具名管道不要卡住
+        try:
+            regular = stat.S_ISREG(os.fstat(fd).st_mode)
+        finally:
+            os.close(fd)
+    except OSError as e:
+        raise PccError(msg(f"紀錄寫不進去，所以不執行：{path}（{e.strerror}）", f"The log cannot be written, so nothing was done: {path} ({e.strerror})"))
+    if not regular:
+        raise PccError(msg(f"紀錄不是一般檔案，所以不執行：{path}", f"The log is not a regular file, so nothing was done: {path}"))
+
+
 def log_action(session: str, category: str, action: str, target: str = "", command: str = "", bytes_freed: int = 0,
                result: str = "done", reversible: str = "no", undo_hint: str = "", evidence: str = "", note: str = "") -> None:
     """加一筆紀錄。欄位和 Windows 版的 Write-PccAction 相同。"""
@@ -242,8 +264,7 @@ def log_action(session: str, category: str, action: str, target: str = "", comma
         "evidence": evidence, "note": note, "user": user_name(), "host": host_name(),
     }
     line = json.dumps({k: json_ready(v) for k, v in entry.items()}, ensure_ascii=False) + "\n"
-    path = os.path.join(session, "actions.jsonl")
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    fd = _open_log(session)
     try:
         size = os.fstat(fd).st_size
         # 上次寫到一半就中斷時，最後一行沒有換行：先補上，避免兩筆黏在一起

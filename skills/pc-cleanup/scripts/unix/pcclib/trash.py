@@ -15,7 +15,7 @@ import shlex
 from urllib.parse import quote_from_bytes
 
 from . import interrupt
-from .common import IS_MAC, PccError, env_path, fmt_size, home_dir, log_action, out, text_safe
+from .common import IS_MAC, PccError, env_path, fmt_size, home_dir, log_action, out, require_log, text_safe
 from .delete import EXIT_OK, EXIT_PARTIAL, EXIT_RUNNING, busy, known_procs, require_not_root, split_names
 from .fsutil import DIR_FLAGS, MountTable, ResolveError, measure, resolve_local
 from .guard import TRASH, Guard, Target
@@ -187,6 +187,8 @@ def _undo_hint(original: str, trashed: str) -> str:
 
 def trash(args, session: str) -> int:
     require_not_root()
+    if args.apply:
+        require_log(session)
     mounts = MountTable.load()
     runner, guard = Runner(mounts), Guard(mounts, session)
     names = split_names(args.process_names)

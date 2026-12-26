@@ -11,11 +11,12 @@ macOS 的部分只在 GitHub 的虛擬機測過，沒有在實際的 Mac 上測�
 腳本只需要 Python 3.9 以上，不必安裝任何套件。先檢查：
 
 ```bash
+command -v python3    # 會執行到哪一個 python3；沒有就什麼都不印
 xcode-select -p       # 只有 macOS：有安裝 Apple 的開發工具時會印出路徑
-python3 --version
+python3 --version     # macOS 要先做完下面的判斷才執行
 ```
 
-- **macOS**：`/usr/bin/python3` 是 Apple 開發工具的一部分（[Python 官方說明](https://docs.python.org/3/using/mac.html)）。如果 `xcode-select -p` 失敗，也沒有另外安裝 Python，執行 `python3` 只會跳出安裝視窗，所以不要執行。
+- **macOS**：`/usr/bin/python3` 是 Apple 開發工具的一部分（[Python 官方說明](https://docs.python.org/3/using/mac.html)）。如果 `command -v python3` 印出 `/usr/bin/python3`，而且 `xcode-select -p` 失敗，執行 `python3` 只會跳出安裝視窗，所以不要執行。印出其他路徑（Homebrew、python.org）時，代表是另外安裝的 Python，可以執行。
 - 沒有 Python 3.9 以上時，停下來請使用者自己安裝：macOS 用 `xcode-select --install`（Xcode 命令列工具）或到 [python.org](https://www.python.org/downloads/) 下載；Linux 用發行版的套件管理器。**絕對不要替使用者安裝。** 較新的版本可能已經在，只是名稱不同，例如 `python3.12`。
 - 在那之前可以用 `df -h` 之類的唯讀指令看狀況，但不要改用手動清理來代替腳本。
 
@@ -85,7 +86,7 @@ python3 scripts/unix/pc_cleanup.py trash --session-dir "$S" --path "$HOME/Downlo
 ```
 
 - **`clear-folder` 和 `clean-old-files` 是永久刪除。** 詢問時要講明。B 類項目要單獨確認。
-- **`trash`** 只處理三種項目：快取與暫存、認得出的開發產物（`node_modules`、`target`、venv 等），以及下載、桌面、文件、圖片、音樂、影片資料夾裡面的項目。和垃圾桶不在同一個磁碟的項目會拒絕，不會改成複製或刪除。清空垃圾桶之前不會釋放空間；清空由使用者自己做，而且無法復原。
+- **`trash`** 只處理三種項目：快取與暫存、認得出的開發產物（`node_modules`、`target`、venv 等），以及下載、桌面、文件、圖片、音樂、影片資料夾裡面的項目。macOS 的「桌面」與「文件」看起來有開啟 iCloud 同步時，裡面的項目會被拒絕；腳本無法確定時會印出提醒，請使用者先確認。和垃圾桶不在同一個磁碟的項目會拒絕，不會改成複製或刪除。清空垃圾桶之前不會釋放空間；清空由使用者自己做，而且無法復原。
 - **暫存檔**：不接受整個 `/tmp`，只接受裡面屬於使用者的個別資料夾。macOS 上也可以清使用者的暫存資料夾：`clean-old-files --path "$TMPDIR" --exclude-top-level 'claude*'`。檔案的修改時間或變更時間（ctime）只要有一個是最近的，`clean-old-files` 就會保留，所以剛解壓縮或剛搬進來的檔案不會被刪。
 - **Claude Code 暫存**（`/tmp/claude-<uid>`）：只能處理已結束的單一 session 資料夾 `/tmp/claude-<uid>/<專案>/<session id>`。
 - `--process-names` 指定的程式正在執行時會中止。認得的快取即使沒有指定，也會檢查擁有它的程式；工作目錄在目標裡面的程式也會檢查。
@@ -132,9 +133,9 @@ python3 scripts/unix/pc_cleanup.py log-action --session-dir "$S" --category "清
 |---|---|---|
 | 0 | 成功，或試跑完成 | |
 | 1 | 部分完成或失敗，包括永久刪除到一半被中斷（記為 `partial`） | 看訊息與 `actions.jsonl`，告訴使用者還剩哪些 |
-| 2 | 選項錯誤，或被安全規則拒絕 | 修正選項，或告訴使用者為什麼被拒絕 |
+| 2 | 選項錯誤，或被安全規則拒絕；那一項沒有任何改動。唯一的例外：檔案已經刪除，但之後紀錄寫不進去；這時訊息開頭是「已刪除」 | 修正選項，或告訴使用者為什麼被拒絕。遇到例外時，把訊息寫的刪除內容告訴使用者 |
 | 3 | 相關程式正在執行或正在使用這個資料夾；這一項沒有任何改動 | 請使用者關閉程式，再從試跑重新開始 |
-| 130 | 被中斷（Ctrl+C、`kill`、關閉終端機）。`clear-folder` 與 `clean-old-files`：什麼都沒刪。`trash`：已經移走的留在垃圾桶，其餘沒有開始 | 再執行之前先看 `actions.jsonl` |
+| 130 | 被中斷（Ctrl+C、`kill`、關閉終端機）。通常什麼都沒刪；`trash` 已經移走的會留在垃圾桶。以 `actions.jsonl` 為準 | 再執行之前先看 `actions.jsonl` |
 
 `trash` 一次給多個路徑時只有一個結束代碼，所以要看每一項的訊息。
 
@@ -146,6 +147,8 @@ python3 scripts/unix/pc_cleanup.py log-action --session-dir "$S" --category "清
 - 用 `log-action` 記的 `pending` 只是使用者想之後再處理的項目。
 
 ## 還原
+
+執行下面的 `mv -n` 指令之前，先確認原位置沒有東西（`ls -ld <原路徑>` 必須失敗）。如果原位置又有了資料夾，`mv` 會把項目搬**進那個資料夾裡**；先問使用者要怎麼處理。
 
 - Linux 的 `trash`：在檔案管理員的垃圾桶按「還原」，或執行 `undoHint` 裡的 `mv -n` 指令。
 - macOS 的 `trash`：執行 `undoHint` 裡的 `mv -n` 指令。Finder 的「放回原處」不能用在這些項目。

@@ -2,7 +2,7 @@
 
 # pc-cleanup-skill
 
-給 Claude Code 使用的電腦清理與健康檢查 skill，支援 Windows、macOS 與 Linux。它會先完整掃描、分級列出建議，**每一個會改動電腦的步驟都先徵求你的確認**，所有動作都有紀錄可以溯源、可以還原，最後產生一份 HTML 總整報告。
+給 Claude Code 使用的電腦清理與健康檢查 skill，支援 Windows、macOS 與 Linux。它會先完整掃描、分級列出建議，**每一個會改動電腦的步驟都先徵求你的確認**，所有動作都有紀錄可以溯源，最後產生一份 HTML 總整報告。移到資源回收筒或垃圾桶的項目與整理過的檔案可以還原；永久刪除的項目（例如清掉的快取）不能還原。
 
 文件與腳本輸出都支援繁體中文與英文（見下方「語言」）。
 
@@ -27,7 +27,6 @@ macOS 版只在 GitHub 的虛擬機測過，**沒有在實際的 Mac 上測過**
 ## 功能
 
 這張表說明的是 Windows 版。macOS 與 Linux 請看上面的表格與 [macOS 與 Linux 指南](skills/pc-cleanup/references/zh-TW/unix-guide.md)。
-
 
 | 階段 | 內容 |
 |---|---|

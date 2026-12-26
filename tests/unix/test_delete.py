@@ -86,6 +86,70 @@ class ClearFolder(Base):
         self.assertEqual(self.actions()[0]["result"], "skipped")
         self.assertTrue(os.path.exists(self.path("Documents/a")))
 
+    def cleanups(self):
+        """三個清理子命令，各自配一份測試資料；另回傳清理前的快照。"""
+        self.file(".cache/pip/a", days_old=30)
+        p = self.path(".cache/pip")
+        cmds = (["clear-folder", "--path", p, "--apply"], ["clean-old-files", "--path", p, "--older-than-days", "1", "--apply"], ["trash", "--path", p, "--apply"])
+        return cmds, self.tree(p)
+
+    def test_blank_session_is_refused(self):
+        cmds, before = self.cleanups()
+        for bad in ("", " ", "\t\n"):
+            for name, *rest in (*cmds, ["scan-startup"], ["build-report"], ["measure-free"]):
+                code, _, err = self.run_cli(name, "--session-dir", bad, *rest)
+                self.assertEqual((name, code), (name, 2))
+                self.assertIn("--session-dir is required", err)
+        self.assertEqual(self.tree(self.path(".cache/pip")), before)
+        self.assertEqual(self.run_cli("measure-free")[0], 0)  # 選填的沒給仍可用
+
+    def test_no_session_means_no_deletion(self):
+        # 第二道：就算前面沒擋下，動手前沒有工作階段也要拒絕
+        cmds, before = self.cleanups()
+        for bad in (None, ""):
+            with mock.patch("pcclib.cli.open_session", return_value=bad):
+                for name, *rest in cmds:
+                    code, _, err = self.run_cli(name, "--session-dir", "x", *rest)
+                    self.assertEqual((name, code), (name, 2))
+                    self.assertIn("no session folder", err)
+        self.assertEqual(self.tree(self.path(".cache/pip")), before)
+
+    def test_unwritable_log_means_no_deletion(self):
+        cmds, before = self.cleanups()
+        s = self.session()
+        log = os.path.join(s, "actions.jsonl")
+        other = self.file("other.jsonl")
+
+        def read_only():
+            self.file(os.path.relpath(log, self.home))
+            os.chmod(log, 0o400)
+
+        cases = {
+            "folder read-only": (lambda: os.chmod(s, 0o500), lambda: os.chmod(s, 0o700)),
+            "link": (lambda: os.symlink(other, log), lambda: os.unlink(log)),
+            "dangling link": (lambda: os.symlink(self.path("none"), log), lambda: os.unlink(log)),
+            "folder": (lambda: os.mkdir(log), lambda: os.rmdir(log)),
+            "pipe": (lambda: os.mkfifo(log), lambda: os.unlink(log)),
+            "file read-only": (read_only, lambda: os.unlink(log)),
+        }
+        for label, (setup, undo) in cases.items():
+            setup()
+            try:
+                for name, *rest in cmds:
+                    with self.subTest(label, command=name):
+                        code, _, err = self.cmd(name, *rest)
+                        self.assertEqual(code, 2)
+                        self.assertIn("nothing was done", err)
+                        self.assertEqual(self.tree(self.path(".cache/pip")), before)
+            finally:
+                undo()
+        self.assertEqual(os.path.getsize(other), 5000)
+        self.assertFalse(os.path.lexists(self.path("none")))
+        # 試跑不需要寫紀錄，也不會建立紀錄檔
+        for name, *rest in cmds:
+            self.assertEqual(self.cmd(name, *rest[:-1])[0], 0)
+        self.assertFalse(os.path.lexists(log))
+
     def test_root_is_refused(self):
         self.file(".cache/pip/a")
         s = self.session()

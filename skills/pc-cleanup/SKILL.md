@@ -62,7 +62,7 @@ macOS, Linux:
 S="$(python3 scripts/unix/pc_cleanup.py new-session --lang en)"   # prints the session folder path; use --lang zh-TW for Chinese-speaking users
 ```
 
-Pass `-SessionDir $S` or `--session-dir "$S"` to every command after this. If variables do not survive between your tool calls, paste the printed path instead. `baseline.json` records the starting disk space; the report uses it to compare before and after.
+Pass `-SessionDir $S` or `--session-dir "$S"` to every command after this, except `measure-free.ps1` and `organize-undo.ps1`, which have no `-SessionDir`. If variables do not survive between your tool calls, paste the printed path instead. `baseline.json` records the starting disk space; the report uses it to compare before and after.
 
 ### 1. Read-only scan
 
@@ -117,6 +117,7 @@ Dry run first, show the numbers, get the approval, then run the same command aga
 - macOS and Linux: `clear-folder` and `clean-old-files` accept only caches on a checked list plus temp locations. A cache the script does not recognize is only listed; it can be moved to the Trash with `trash`, never deleted permanently.
 - Package managers and Docker: use the official commands (each scan result names one). Run `measure-free` before and after, then log the measured difference.
 - Software: always use the official uninstaller or package manager; never just delete the program folder. Let the user do it.
+- Before handling anything from `scan-dev-artifacts`, read "Build artifacts and AI workspaces" in [references/windows-guide.md](references/windows-guide.md), or "Cleaning" and "Cleanup locations" in [references/unix-guide.md](references/unix-guide.md). The next three points are only the minimum.
 - **Items with `InUse = true` are off limits.** Report them and do not touch them, even if they look abandoned.
 - Build artifacts and AI workspaces: ask the user about every item, never a whole category at once, and go through `CheckBefore` with them.
 - Never delete a git repository or worktree with a script, and do not run git in the user's repositories to decide for them. The user checks that the work is pushed and deletes it themselves. On macOS and Linux, a cache folder that contains git clones needs `--allow-git-repos`; add it only after the user confirms none of them are needed.

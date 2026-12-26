@@ -834,6 +834,21 @@ try {
     Assert (@($ad.caches | Where-Object { $_.Display -like '*FakeChat\Service Worker\CacheStorage' }).Count -eq 1 -and @($ad.caches | Where-Object { $_.Display -like '*LinkedApp*' -or [int64]$_.Bytes -ge 3MB }).Count -eq 0) 'Service Worker 的 CacheStorage 本身是 junction 時略過，不量連結指向的內容；一般的 CacheStorage 照常列出'
     Assert (@($ad.caches | Where-Object { $_.Rule -eq 'dot-cache' -and $_.App -eq 'pip' }).Count -eq 1) '.cache 底下的工具快取列為 B 類'
     $ovNames = @($ad.oldVersions | ForEach-Object { Split-Path $_.Path -Leaf })
+    # Hugging Face：只列 hub；整個 huggingface 資料夾裡有登入 token，不能列成可以清空的項目
+    $hfp = Join-Path $work 'fakeprofile-hf'; $hf = Join-Path $hfp '.cache\huggingface'
+    New-FakeFile (Join-Path $hf 'token') 10
+    New-FakeFile (Join-Path $hf 'hub\models--x\blobs\m.bin') (2MB)
+    $saved = @{}; foreach ($k in 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP') { $saved[$k] = [Environment]::GetEnvironmentVariable($k) }
+    try {
+        $env:USERPROFILE = $hfp; $env:LOCALAPPDATA = $fL; $env:APPDATA = $fR; $env:TEMP = $fT; $env:TMP = $fT
+        $hfSession = Join-Path $work 'hf-session'
+        Run 'scan-cleanup-targets.ps1' @('-SessionDir', $hfSession, '-SkipToolQueries') | Out-Null
+        Run 'scan-app-data.ps1' @('-SessionDir', $hfSession, '-MinCacheMB', '0', '-MinOldVersionMB', '0') | Out-Null
+    } finally { foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
+    $hfT = @((Read-PccJson (Join-Path $hfSession 'cleanup-targets.json')).targets | Where-Object { $_.Path -like '*huggingface*' })
+    Assert ($hfT.Count -eq 1 -and $hfT[0].Path -like '*\.cache\huggingface\hub' -and $hfT[0].Risk -eq 'B' -and $hfT[0].Action -eq 'manual') "Hugging Face 只列 hub，B 類、不自動清理（$(@($hfT | ForEach-Object { "$($_.Risk) $($_.Action) $(Split-Path $_.Path -Leaf)" }) -join ', ')）"
+    $hfA = Read-PccJson (Join-Path $hfSession 'app-data.json')
+    Assert ($null -ne $hfA -and @($hfA.caches | Where-Object { $_.Path -like '*huggingface*' }).Count -eq 0) 'scan-app-data 不會另外列出整個 huggingface 資料夾'
     Assert ($ovNames -contains 'IntelliJIdea2024.1' -and $ovNames -contains 'chromium-1091') "很久沒動的舊版本被列出（$($ovNames -join ', ')）"
     Assert ($ovNames -notcontains 'IntelliJIdea2026.3' -and $ovNames -notcontains 'chromium-1140' -and $ovNames -notcontains 'tool-1.2.0') '最新版本與最近還有變動的舊版本不列'
     $fv = @($ad.oldVersions | Where-Object { $_.Path -like '*\FakeVer\*' })

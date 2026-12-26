@@ -14,7 +14,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import interrupt
-from .common import PccError, fmt_size, is_root, log_action, out, printable, text_safe, write_private
+from .common import PccError, fmt_size, is_root, log_action, out, printable, require_log, text_safe, write_private
 from .fsutil import DIR_FLAGS, MountTable, file_age_time, is_under
 from .guard import CLEAR, OLD, Guard, Target
 from .i18n import msg
@@ -225,6 +225,8 @@ def known_procs(path: str) -> list[str]:
 
 def _run(args, session: str, purpose: str, label: str, action: str, command: str, cut: float | None, exclude: list[str]) -> int:
     require_not_root()
+    if args.apply:
+        require_log(session)
     mounts = MountTable.load()
     runner = Runner(mounts)
     names = split_names(args.process_names)

@@ -64,7 +64,7 @@ macOS、Linux：
 S="$(python3 scripts/unix/pc_cleanup.py new-session --lang zh-TW)"   # 印出工作階段資料夾路徑；英文使用者改用 --lang en
 ```
 
-之後每個指令都要帶 `-SessionDir $S` 或 `--session-dir "$S"`。如果變數不會保留到下一次工具呼叫，就直接貼上印出的路徑。`baseline.json` 會記下開始時的磁碟空間，報告用它比較前後差異。
+之後每個指令都要帶 `-SessionDir $S` 或 `--session-dir "$S"`；例外是 `measure-free.ps1` 與 `organize-undo.ps1`，它們沒有 `-SessionDir`。如果變數不會保留到下一次工具呼叫，就直接貼上印出的路徑。`baseline.json` 會記下開始時的磁碟空間，報告用它比較前後差異。
 
 ### 1. 唯讀掃描
 
@@ -119,6 +119,7 @@ S="$(python3 scripts/unix/pc_cleanup.py new-session --lang zh-TW)"   # 印出工
 - macOS、Linux：`clear-folder` 與 `clean-old-files` 只接受查證過的快取名單與暫存位置。腳本不認得的快取只會列出，可以用 `trash` 移到垃圾桶，絕不永久刪除。
 - 套件管理器與 Docker：用官方指令（掃描結果每一項都有寫）。執行前後各跑一次 `measure-free`，再記錄實測差值。
 - 軟體：一律用官方解除安裝程式或套件管理器，不要直接刪程式資料夾，並由使用者自己操作。
+- 處理 `scan-dev-artifacts` 列出的項目之前，先讀 [references/zh-TW/windows-guide.md](references/zh-TW/windows-guide.md) 的「開發產物與 AI 工作區」，或 [references/zh-TW/unix-guide.md](references/zh-TW/unix-guide.md) 的「清理」與「清理位置」。下面三條只是最低要求。
 - **`InUse = true` 的項目不能動。** 只回報，即使看起來已經沒用也不要碰。
 - 開發產物與 AI 工作區：每一項都要問使用者，不要整類一次同意，並和使用者逐條確認 `CheckBefore`。
 - 絕不用腳本刪除 git 專案或 worktree，也不要替使用者在他的專案裡執行 git 來做判斷。由使用者自己確認已推送，再自己刪除。在 macOS、Linux 上，裡面有 git 專案的快取資料夾要加 `--allow-git-repos`，只有使用者確認都不需要之後才能加。

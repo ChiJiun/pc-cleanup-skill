@@ -2,7 +2,7 @@ English | [繁體中文](README.zh-TW.md)
 
 # pc-cleanup-skill
 
-A Claude Code skill for cleaning up and health-checking a Windows PC, a Mac, or a Linux computer. It runs a full read-only scan first and presents tiered recommendations, **asks for your confirmation before every step that changes your computer**, logs every action so it can be traced and undone, and finishes with a self-contained HTML report.
+A Claude Code skill for cleaning up and health-checking a Windows PC, a Mac, or a Linux computer. It runs a full read-only scan first and presents tiered recommendations, **asks for your confirmation before every step that changes your computer**, logs every action so it can be traced, and finishes with a self-contained HTML report. Items moved to the Recycle Bin or Trash and organized files can be restored; permanently deleted items, such as cleared caches, cannot.
 
 Docs and script output are available in English and Traditional Chinese (see [Language](#language)).
 
@@ -27,7 +27,6 @@ The macOS version has been tested only on GitHub's virtual machines, **not on a 
 ## Features
 
 This table describes the Windows version. For macOS and Linux see the table above and the [macOS and Linux guide](skills/pc-cleanup/references/unix-guide.md).
-
 
 | Stage | What it does |
 |---|---|
