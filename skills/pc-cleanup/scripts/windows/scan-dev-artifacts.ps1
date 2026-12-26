@@ -49,8 +49,9 @@ public class PccDevWs {
     public List<PccDevFile> Big = new List<PccDevFile>();
     public List<PccDevGit> GitRepos = new List<PccDevGit>();
     public Dictionary<string, long> Children = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+    public List<string> NotEntered = new List<string>();
 }
-public class PccDevSize { public string Path; public long Bytes; public long Files; public long RecentBytes; public long SparseSaved; public int Errors; public DateTime NewestWrite = DateTime.MinValue; }
+public class PccDevSize { public string Path; public long Bytes; public long Files; public long RecentBytes; public long SparseSaved; public int Errors; public DateTime NewestWrite = DateTime.MinValue; public List<string> NotEntered = new List<string>(); }
 // Kind：repo（.git 資料夾）、worktree（.git 是檔案）、bare（資料夾內同時有 HEAD、objects、refs）、link（.git 是 junction／符號連結）
 public class PccDevGit { public string Path; public string Kind; }
 public class PccDevScan {
@@ -210,8 +211,8 @@ public static class PccDevWalker {
     }
     static PccDevSize MeasureOne(string root, long cut) {
         PccDevSize s = new PccDevSize(); s.Path = root;
-        // Windows 容器的資料不進入，和讀不到的資料夾一樣計入 Errors（大小是下限）
-        if (NoWalk.Hit(root)) { s.Errors++; return s; }
+        // Windows 容器的資料不進入，和讀不到的資料夾一樣計入 Errors（大小是下限），路徑記在 NotEntered
+        if (NoWalk.Hit(root)) { s.Errors++; s.NotEntered.Add(root); return s; }
         long newest = 0;
         Stack<string> st = new Stack<string>(); st.Push(Trim(root));
         while (st.Count > 0) {
@@ -225,7 +226,7 @@ public static class PccDevWalker {
                     if (name == "." || name == "..") continue;
                     if ((d.Attr & DIR) != 0) {
                         if ((d.Attr & REPARSE) != 0 && (d.Reserved0 & NAME_SURROGATE) != 0) continue;
-                        if (NoWalk.HitChild(name, dir + @"\" + name)) { s.Errors++; continue; }
+                        if (NoWalk.HitChild(name, dir + @"\" + name)) { s.Errors++; s.NotEntered.Add(dir + @"\" + name); continue; }
                         st.Push(dir + @"\" + name);
                         continue;
                     }
@@ -276,7 +277,7 @@ public static class PccDevWalker {
     static PccDevWs WorkspaceOne(string root, string sub, long cut, long minBig) {
         PccDevWs w = new PccDevWs(); w.Path = root;
         string r0 = Trim(root), s0 = String.IsNullOrEmpty(sub) ? null : Trim(sub);
-        if (NoWalk.Hit(root)) { w.Errors++; return w; }
+        if (NoWalk.Hit(root)) { w.Errors++; w.NotEntered.Add(root); return w; }
         long newest = 0;
         Stack<WsItem> st = new Stack<WsItem>(); WsItem first = new WsItem(); first.Path = r0; st.Push(first);
         while (st.Count > 0) {
@@ -304,7 +305,7 @@ public static class PccDevWalker {
                     }
                     if (isDir) {
                         if (link) continue;
-                        if (NoWalk.HitChild(name, dir + @"\" + name)) { w.Errors++; continue; }
+                        if (NoWalk.HitChild(name, dir + @"\" + name)) { w.Errors++; w.NotEntered.Add(dir + @"\" + name); continue; }
                         WsItem k = new WsItem(); k.Path = dir + @"\" + name; k.B1 = cur.B1; k.B2 = cur.B2;
                         if (dir.Equals(r0, StringComparison.OrdinalIgnoreCase)) k.B1 = k.Path;
                         if (s0 != null && dir.Equals(s0, StringComparison.OrdinalIgnoreCase)) k.B2 = k.Path;
@@ -698,7 +699,11 @@ $scans = New-Object System.Collections.Generic.List[object]
 # 和 scan-git-projects.ps1 共用的產物規則（common.ps1 的 PccArtifactRules），轉成「名稱|種類|標記…」交給走訪器
 $ruleLines = [string[]]@($script:PccArtifactRules | ForEach-Object { (@($_.name, $_.kind) + @($_.markers)) -join '|' })
 foreach ($w in $walkRoots) { $scans.Add([PccDevWalker]::Walk($w, $MaxDepth, $minImage, $minArchive, [string[]]$skip.ToArray(), [string[]]@($zone), [string[]]@($zoneExit), $ruleLines, $Threads)) }
-foreach ($s in $scans) { foreach ($n in $s.NotEntered) { $skippedPaths.Add([pscustomobject]@{ Param = ''; Path = $n; Reason = $script:PccNoWalkReason; Code = 'container-layers' }) } }
+function Add-PccDevNotEntered($Results) {
+    # 走訪、量測產物與工作區時沒有進入的 Windows 容器資料：都列在 skippedPaths，同一個位置只列一次
+    foreach ($x in $Results) { foreach ($n in $x.NotEntered) { if (-not (Test-PccSkipListed $skippedPaths $n)) { $skippedPaths.Add([pscustomobject]@{ Param = ''; Path = $n; Reason = $script:PccNoWalkReason; Code = 'container-layers' }) } } }
+}
+Add-PccDevNotEntered $scans
 
 # ---- 各類項目的說明 ----
 $kindInfo = @{
@@ -743,6 +748,7 @@ $items = New-Object System.Collections.Generic.List[object]
 $small = @{}
 $allForTotal = New-Object System.Collections.Generic.List[object]
 $sizes = if ($hits.Count) { [PccDevWalker]::Measure([string[]]@($hits | ForEach-Object { $_.Path }), $recentCut, $Threads) } else { @() }
+Add-PccDevNotEntered $sizes
 for ($hi = 0; $hi -lt $hits.Count; $hi++) {
     $h = $hits[$hi]; $s = $sizes[$hi]
     $info = if ($h.Kind -eq 'project-artifact') { Get-PccRuleInfo $h.Rule (Split-Path $h.Path -Leaf) } else { $kindInfo[$h.Kind] }
@@ -879,6 +885,7 @@ foreach ($cr in $codexRoots) {
     }
 }
 $wsRes = if ($wsList.Count) { [PccDevWalker]::Workspaces([string[]]@($wsList | ForEach-Object { $_.Dir }), [string[]]@($wsList | ForEach-Object { $_.Sub }), $recentCut, [int64][math]::Min($minImage, $minArchive), $Threads) } else { @() }
+Add-PccDevNotEntered $wsRes
 Write-Verbose ("[{0:N1}s] AI 工作區量測完成（{1} 個）" -f ((Get-Date) - $t0).TotalSeconds, $wsList.Count)
 for ($wi = 0; $wi -lt $wsList.Count; $wi++) {
     $ws = $wsList[$wi]; $w = $wsRes[$wi]
@@ -941,6 +948,7 @@ foreach ($a in $(if ($SkipAppCaches) { @() } else { $appRoots })) {
             foreach ($c in @(Get-ChildItem -LiteralPath $q[0] -Directory -Force -ErrorAction SilentlyContinue | Where-Object { -not (Test-PccReparsePoint $_) })) {
                 if ($electronNames -contains $c.Name) {
                     $w = [PccDevWalker]::Measure([string[]]@($c.FullName), $recentCut, 1)[0]
+                    Add-PccDevNotEntered $w
                     if ($w.Bytes -lt 50MB) { continue }
                     $running = @(Get-PccRunningProcesses $a.Procs)
                     $it = [pscustomobject]@{
@@ -1036,8 +1044,8 @@ $result = [ordered]@{
     gitProjectsScriptFound = $hasGitProjects; appDataScriptFound = $hasAppData
     # git 專案裡的建置產物（含小於 MinItemMB、沒有逐項列出的）：build-report.ps1 用來和 git-projects.json 依路徑去重
     gitRepoArtifacts = [ordered]@{ count = $gitRepoArts.Count; bytes = (Get-PccSum $gitRepoArts); items = @($gitRepoArts | Sort-Object Bytes -Descending) }
-    # 沒有掃的位置：Code = not-local（不在本機固定磁碟上，例如 UNC、網路磁碟機）、missing（-Roots 指到不存在的資料夾）
-    # 或 container-layers（Windows 沙箱／容器的資料，刻意不進入；走訪途中遇到的也列在這裡，Param 是空的）
+    # 沒有掃的位置：Code = not-local（不在本機固定磁碟上，例如 UNC、網路磁碟機，或確認不了實際位置）、missing（-Roots 指到不存在的資料夾）
+    # 或 container-layers（Windows 沙箱／容器的資料，刻意不進入；走訪或量測途中遇到的也列在這裡，Param 是空的）
     skippedPaths = $skippedPaths.ToArray()
     processesWithReadableCwd = $cwdReadable
     notes = @(
@@ -1070,7 +1078,7 @@ if ($result.gitRepoArtifacts.count) { Add-PccLine ('  ' + (Msg "其中 git 專�
 foreach ($sk in $result.skippedPaths) {
     if ($sk.Code -eq 'missing') { Add-PccLine ('  ' + (Msg "略過 $($sk.Param) $($sk.Path)：$($sk.Reason)，沒有掃描" "skipped $($sk.Param) $($sk.Path): $($sk.Reason), not scanned")) -Force }
     elseif ($sk.Code -eq 'container-layers') { Add-PccLine ('  ' + (Msg "略過 $("$($sk.Param) $($sk.Path)".Trim())：$($sk.Reason)" "skipped $("$($sk.Param) $($sk.Path)".Trim()): $($sk.Reason)")) -Force }
-    else { Add-PccLine ('  ' + (Msg "略過 $($sk.Param) $($sk.Path)：不在本機固定磁碟上（$($sk.Reason)）" "skipped $($sk.Param) $($sk.Path): not on a local fixed drive ($($sk.Reason))")) -Force }
+    else { Add-PccLine ('  ' + (Msg "略過 $($sk.Param) $($sk.Path)：$(Get-PccSkipText $sk.Reason)（$($sk.Reason)）" "skipped $($sk.Param) $($sk.Path): $(Get-PccSkipText $sk.Reason) ($($sk.Reason))")) -Force }
 }
 $inUseMark = Msg '［使用中］' '[IN USE]'
 foreach ($k in $catNames.Keys) {

@@ -17,6 +17,8 @@ $SessionDir = Get-PccSessionDir $SessionDir
 if (Test-PccNoWalkArg $Path) { throw (Msg "拒絕清理這個位置：$Path（$script:PccNoWalkReason）" "Refusing to clean this location: $Path ($script:PccNoWalkReason)") }
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) { throw (Msg "找不到資料夾：$Path" "Folder not found: $Path") }
 $root = (Resolve-Path -LiteralPath $Path).ProviderPath.TrimEnd('\')
+# 解析之後再看一次實際位置：\\?\、\\.\、FileSystem:: 等寫法上面只比對得到字串，經由連結或短檔名指到容器資料時要在列舉之前擋下
+if (Test-PccNoWalkDir $root) { throw (Msg "拒絕清理這個位置：$root（$script:PccNoWalkReason）" "Refusing to clean this location: $root ($script:PccNoWalkReason)") }
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason）；送資源回收筒時允許個人資料夾，因為可以還原
 $unsafe = Get-PccTargetUnsafeReason $root $(if ($Recycle) { 'Recycle' } else { 'Delete' })
 if ($unsafe) { throw (Msg "拒絕清理這個位置：$root（$unsafe）。這支腳本只用在暫存檔與快取資料夾，不能用在系統、程式或個人資料夾。" "Refusing to clean this location: $root ($unsafe). This script is only for temp and cache folders, not system, program or personal folders.") }
