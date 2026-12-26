@@ -14,6 +14,7 @@ if (-not $Title) { $Title = Msg '電腦清理與健康檢查報告' 'PC Cleanup 
 
 function Enc([object]$s) { if ($null -eq $s) { return '' }; [System.Net.WebUtility]::HtmlEncode([string]$s) }
 function Sz([double]$b) { if ($b -le 0) { return '—' }; Format-PccSize $b }
+function SzFreed([double]$b) { if ($b -lt 0) { return '−' + (Format-PccSize (-$b)) }; Sz $b }   # 搬回原位置的資料夾會讓釋放量變成負的
 $bar = Msg '｜' ' | '
 
 $baseline = Read-PccJson (Join-Path $SessionDir 'baseline.json')
@@ -50,6 +51,10 @@ $sevLabel = @{ critical = (Msg '嚴重' 'Critical'); warn = (Msg '注意' 'Warni
 $executed = @($actions | Where-Object { $_.result -in 'done', 'partial', 'failed' })
 $notDone = @($actions | Where-Object { $_.result -in 'skipped', 'pending' })
 $recordedFreed = [int64](($executed | Measure-Object bytesFreed -Sum).Sum)
+# 搬到其他磁碟（relocate-*.ps1）：原磁碟的空間釋放了，但資料還在，不能和刪除混在一起
+$relocActions = @($executed | Where-Object { "$($_.evidence)" -match '^relocate-\d{8}-\d{6}-[0-9a-f]{8}\.json$' })
+$relocFreed = [int64](($relocActions | Measure-Object bytesFreed -Sum).Sum)
+$relocations = @(Get-ChildItem -LiteralPath $SessionDir -Filter 'relocate-*.json' -File -ErrorAction SilentlyContinue | Where-Object Name -match '^relocate-\d{8}-\d{6}-[0-9a-f]{8}\.json$' | Sort-Object Name | ForEach-Object { try { Read-PccJson $_.FullName } catch { } } | Where-Object { $_ -and $_.tool -eq 'pcc-relocate' })
 $findings = if ($health) { @($health.findings) } else { @() }
 
 $sb = New-Object System.Text.StringBuilder
@@ -93,7 +98,7 @@ foreach ($d in $nowDrives) {
         A ("<div class=""card""><div class=""k"">{0}</div><div class=""v"">{1}</div><div class=""s"">{2}</div></div>" -f (Enc $k), (Enc (Sz $d.FreeBytes)), (Msg '沒有開始時的紀錄' 'No starting record'))
     }
 }
-A ("<div class=""card""><div class=""k"">{0}</div><div class=""v"">{1}</div><div class=""s"">{2}</div></div>" -f (Msg '紀錄中的釋放量合計' 'Total freed (recorded)'), (Enc (Sz $recordedFreed)), (Msg '依各動作前後實測加總' 'Sum of measured before/after differences'))
+A ("<div class=""card""><div class=""k"">{0}</div><div class=""v"">{1}</div><div class=""s"">{2}</div></div>" -f (Msg '紀錄中的釋放量合計' 'Total freed (recorded)'), (Enc (SzFreed $recordedFreed)), (Enc $(if ($relocFreed) { Msg "依各動作前後實測加總；其中 $(SzFreed $relocFreed) 是搬到其他磁碟，不是刪除" "Sum of measured before/after differences; $(SzFreed $relocFreed) of it was moved to another drive, not deleted" } else { Msg '依各動作前後實測加總' 'Sum of measured before/after differences' })))
 A ("<div class=""card""><div class=""k"">{0}</div><div class=""v"">{1}</div><div class=""s"">{2} {3}$bar{4} {5}$bar{6} {7}</div></div>" -f (Msg '已執行的動作' 'Actions executed'), $executed.Count, (Msg '略過' 'Skipped'), @($actions | Where-Object result -eq 'skipped').Count, (Msg '待決定' 'Pending'), @($actions | Where-Object result -eq 'pending').Count, (Msg '失敗' 'Failed'), @($actions | Where-Object result -eq 'failed').Count)
 if ($health) { A ("<div class=""card""><div class=""k"">{0}</div><div class=""v"">{1} {2}</div><div class=""s""><span class=""c-critical"">{3} {4}</span>$bar<span class=""c-warn"">{5} {6}</span>$bar{7} {8}</div></div>" -f (Msg '健康檢查' 'Health check'), $findings.Count, (Msg '項發現' 'findings'), $sevLabel.critical, @($findings | Where-Object Severity -eq 'critical').Count, $sevLabel.warn, @($findings | Where-Object Severity -eq 'warn').Count, $sevLabel.info, @($findings | Where-Object Severity -eq 'info').Count) }
 A '</div>'
@@ -111,10 +116,23 @@ if ($executed.Count) {
         if ($a.note) { $what += "<div class=""note"">$(Enc $a.note)</div>" }
         $undo = "<span class=""chip"">$(Enc $revLabel[$a.reversible])</span>"
         if ($a.undoHint) { $undo += "<div class=""note"">$(Enc $a.undoHint)</div>" }
-        A ("<tr><td>{0}</td><td>{1}</td><td>{2}</td><td class=""num"">{3}</td><td><span class=""chip c-{4}"">{5}</span></td><td>{6}</td><td>{7}</td></tr>" -f (Enc $t), (Enc $a.category), $what, (Enc (Sz $a.bytesFreed)), (Enc $a.result), (Enc $resultLabel[$a.result]), $undo, $(if ($a.evidence) { "<code>$(Enc $a.evidence)</code>" } else { '' }))
+        A ("<tr><td>{0}</td><td>{1}</td><td>{2}</td><td class=""num"">{3}</td><td><span class=""chip c-{4}"">{5}</span></td><td>{6}</td><td>{7}</td></tr>" -f (Enc $t), (Enc $a.category), $what, (Enc (SzFreed $a.bytesFreed)), (Enc $a.result), (Enc $resultLabel[$a.result]), $undo, $(if ($a.evidence) { "<code>$(Enc $a.evidence)</code>" } else { '' }))
     }
     A '</tbody></table></div>'
 } else { A ('<p class="note">{0}</p>' -f (Msg '這個工作階段沒有執行任何清理或變更。' 'No cleanup or changes were made in this session.')) }
+
+if ($relocations.Count) {
+    # state 的意義見 common.ps1 的 Save-PccRelocateRecord
+    $relocLabel = @{ done = (Msg '已搬移' 'Moved'); undone = (Msg '已搬回' 'Moved back'); failed = (Msg '沒有搬（已復原）' 'Not moved (put back)') }
+    A ('<h3>{0}</h3><p class="note">{1}</p>' -f (Msg '搬到其他磁碟的資料夾' 'Folders moved to another drive'), (Msg '這些是搬移，不是刪除：原磁碟釋放的空間，改為佔用新位置所在的磁碟。原位置是連結（junction），新位置的磁碟損壞或中斷連接時，這些資料會讀不到。' 'These were moved, not deleted: the space freed on the original drive is now used on the drive of the new location. The original location is a link (junction); if the new drive fails or is disconnected, this data cannot be read.'))
+    A ('<div class="tbl"><table><thead><tr><th>{0}</th><th>{1}</th><th>{2}</th><th>{3}</th><th>{4}</th></tr></thead><tbody>' -f (Msg '原位置' 'Original location'), (Msg '新位置' 'New location'), (Msg '大小' 'Size'), (Msg '原磁碟實測釋放' 'Measured as freed on the original drive'), (Msg '狀態' 'State'))
+    foreach ($m in $relocations) {
+        $st = $relocLabel["$($m.state)"]; $cls = switch ("$($m.state)") { 'done' { 'done' } 'undone' { 'info' } 'failed' { 'failed' } default { 'warn' } }
+        if (-not $st) { $st = Msg "沒有完成（$($m.state)），請用 relocate-undo.ps1 處理" "Not finished ($($m.state)); use relocate-undo.ps1" }
+        A ("<tr><td><code>{0}</code></td><td><code>{1}</code></td><td class=""num"">{2}</td><td class=""num"">{3}</td><td><span class=""chip c-{4}"">{5}</span></td></tr>" -f (Enc $m.source), (Enc $m.dest), (Enc (Sz $m.bytes)), (Enc $(if ($m.state -in 'done', 'removing') { Sz $m.freedBytes } else { '—' })), $cls, (Enc $st))
+    }
+    A '</tbody></table></div>'
+}
 
 # ---- 待決定與略過 ----
 A ('<h2>{0}</h2>' -f (Msg '三、略過與待決定的項目' '3. Skipped and pending items'))
@@ -339,7 +357,7 @@ A ('<h2>{0}</h2>' -f (Msg '七、溯源方式' '7. Traceability'))
 A ("<p>{0}<code>{1}</code></p>" -f (Msg '所有原始資料都在工作階段資料夾：' 'All raw data is in the session folder: '), (Enc $SessionDir))
 A '<ol>'
 A (Msg '<li><b>每個動作都有一筆紀錄。</b><code>actions.jsonl</code> 一行一筆 JSON，欄位：<code>time</code> 時間、<code>category</code> 類別、<code>action</code> 動作、<code>target</code> 對象路徑、<code>command</code> 實際執行的指令、<code>bytesFreed</code> 實測釋放位元組、<code>result</code> 結果、<code>reversible</code> 可否還原、<code>undoHint</code> 還原方式、<code>evidence</code> 明細檔名、<code>user</code>／<code>host</code> 執行者與電腦。</li>' '<li><b>Every action has a record.</b> <code>actions.jsonl</code> holds one JSON object per line with fields: <code>time</code>, <code>category</code>, <code>action</code>, <code>target</code> (path), <code>command</code> (what actually ran), <code>bytesFreed</code> (measured), <code>result</code>, <code>reversible</code>, <code>undoHint</code>, <code>evidence</code> (detail file name), and <code>user</code>/<code>host</code>.</li>')
-A (Msg '<li><b>逐檔明細。</b>刪除舊檔的動作會留下 <code>clean-old-files-*.log</code>（每行：狀態、大小、完整路徑）；檔案整理會留下 <code>organize-plan-*.csv</code>（執行前的計畫）與 <code>organize-log-*.csv</code>（每個檔案的原位置、新位置、狀態）。</li>' '<li><b>Per-file details.</b> Deleting old files leaves <code>clean-old-files-*.log</code> (status, size, full path per line); file organization leaves <code>organize-plan-*.csv</code> (the plan before running) and <code>organize-log-*.csv</code> (original location, new location and status of every file).</li>')
+A (Msg '<li><b>逐檔明細。</b>刪除舊檔的動作會留下 <code>clean-old-files-*.log</code>（每行：狀態、大小、完整路徑）；檔案整理會留下 <code>organize-plan-*.csv</code>（執行前的計畫）與 <code>organize-log-*.csv</code>（每個檔案的原位置、新位置、狀態）；搬到其他磁碟會留下 <code>relocate-*.json</code>（位置與進度）與 <code>relocate-*-files.csv</code>（每個檔案的大小與 SHA256）。</li>' '<li><b>Per-file details.</b> Deleting old files leaves <code>clean-old-files-*.log</code> (status, size, full path per line); file organization leaves <code>organize-plan-*.csv</code> (the plan before running) and <code>organize-log-*.csv</code> (original location, new location and status of every file); moving a folder to another drive leaves <code>relocate-*.json</code> (locations and progress) and <code>relocate-*-files.csv</code> (size and SHA256 of every file).</li>')
 A (Msg '<li><b>掃描與健檢的原始數據。</b><code>baseline.json</code>（開始時的磁碟空間）、<code>overview.json</code>、<code>cleanup-targets.json</code>、<code>large-items.json</code>、<code>system-items.json</code>、<code>installed-apps.json</code>、<code>app-data.json</code>、<code>git-projects.json</code>、<code>startup.json</code>、<code>health.json</code>、<code>battery-report.xml</code>。</li>' '<li><b>Raw scan and health data.</b> <code>baseline.json</code> (free space at the start), <code>overview.json</code>, <code>cleanup-targets.json</code>, <code>large-items.json</code>, <code>system-items.json</code>, <code>installed-apps.json</code>, <code>app-data.json</code>, <code>git-projects.json</code>, <code>startup.json</code>, <code>health.json</code>, <code>battery-report.xml</code>.</li>')
 if ($dev) { A (Msg '<li><b>開發產物與 AI 工作區。</b><code>dev-artifacts.json</code>：每一項的路徑、實際佔用、最後寫入、是否使用中與原因、風險、建議做法（<code>Method</code>）與刪除前要確認的事（<code>CheckBefore</code>）。</li>' '<li><b>Build artifacts and AI workspaces.</b> <code>dev-artifacts.json</code>: path, actual size, last write, whether in use and why, risk, suggested method (<code>Method</code>) and the checklist before deleting (<code>CheckBefore</code>) for each item.</li>') }
 A (Msg '<li><b>確認檔案沒被改過。</b>下表列出產生報告當下每個檔案的 SHA256；之後若懷疑紀錄被動過，可用 <code>Get-FileHash 檔名 -Algorithm SHA256</code> 比對。</li>' '<li><b>Verify nothing was altered.</b> The table lists each file''s SHA256 when the report was generated; if you suspect a record was changed later, compare with <code>Get-FileHash &lt;file&gt; -Algorithm SHA256</code>.</li>')
@@ -352,7 +370,7 @@ Get-ChildItem -LiteralPath $SessionDir -File | Where-Object { $_.FullName -ne $O
 A '</tbody></table></div>'
 A ('<h3>{0}</h3><ul>' -f (Msg '如何還原' 'How to undo'))
 A ('<li><span class="chip">{0}</span> {1}</li>' -f $revLabel['recycle-bin'], (Msg '打開資源回收筒，對項目按右鍵選「還原」。清空資源回收筒後就無法還原。' 'Open the Recycle Bin, right-click the item and choose Restore. Once the Recycle Bin is emptied it cannot be restored.'))
-A ('<li><span class="chip">{0}</span> {1}</li>' -f $revLabel['undo-script'], (Msg '依該筆紀錄的「還原方式」執行 <code>organize-undo.ps1 -Log &lt;紀錄檔&gt; -Apply</code>，會把搬過的檔案逐一搬回原位（先不加 -Apply 可以試跑）。' 'Run <code>organize-undo.ps1 -Log &lt;log file&gt; -Apply</code> as given in the record''s undo hint; it moves files back one by one (omit -Apply for a dry run).'))
+A ('<li><span class="chip">{0}</span> {1}</li>' -f $revLabel['undo-script'], (Msg '依該筆紀錄的「還原方式」執行 <code>organize-undo.ps1 -Log &lt;紀錄檔&gt; -Apply</code>，會把搬過的檔案逐一搬回原位（先不加 -Apply 可以試跑）。搬到其他磁碟的資料夾用 <code>relocate-undo.ps1</code>，同樣見該筆紀錄。' 'Run <code>organize-undo.ps1 -Log &lt;log file&gt; -Apply</code> as given in the record''s undo hint; it moves files back one by one (omit -Apply for a dry run). Folders moved to another drive use <code>relocate-undo.ps1</code>, also given in the record.'))
 A ('<li><span class="chip">{0}</span> {1}</li>' -f $revLabel['reinstall'], (Msg '已解除安裝的軟體需從官方網站或啟動器重新安裝；遊戲與模擬器內的資料不一定能救回。' 'Uninstalled software must be reinstalled from the official site or launcher; data inside games and emulators may not be recoverable.'))
 A ('<li><span class="chip">{0}</span> {1}</li>' -f $revLabel['no'], (Msg '快取與暫存檔會由程式自動重建；永久刪除的虛擬機、資源回收筒內容無法救回。' 'Caches and temp files are rebuilt automatically; permanently deleted virtual machines and emptied Recycle Bin contents cannot be recovered.'))
 A '</ul>'

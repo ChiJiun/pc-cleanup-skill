@@ -1013,3 +1013,790 @@ $script:PccArtifactRebuild = @{
     'Python' = 'pip install -r requirements.txt / uv sync'; 'Dart/Flutter' = 'flutter pub get'; 'Flutter' = 'flutter build'; 'Zig' = 'zig build'; 'Elixir' = 'mix deps.get && mix compile'
     'Haskell' = 'stack build / cabal build'; 'PHP' = 'composer install'; 'Unity' = (Msg '用 Unity 重新開啟專案' 'reopen the project in Unity'); 'Unreal' = (Msg '用 Unreal 重新開啟或建置專案' 'reopen or rebuild the project in Unreal'); 'Terraform' = 'terraform init'
 }
+
+# ---- 把資料夾搬到另一顆磁碟（relocate-*.ps1 共用） ----
+# 流程與每一步的狀態見 relocate-apply.ps1 開頭。逐檔的清單、複製、核對與移除用 C#：一次開檔就取得屬性、大小、時間、連結數、替代資料流與雜湊，
+# 路徑一律用 \\?\，不受 Windows PowerShell 5.1 的 260 字上限影響。
+# 不用 Remove-PccTree 移除：這裡只刪「已核對清單」裡的項目，多出來或變動過的檔案一律留著。
+function Initialize-PccRelocate {
+    if ('PccRelocate' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+using FT = System.Runtime.InteropServices.ComTypes.FILETIME;
+// 一個檔案、資料夾或替代資料流（Stream 不是空字串）。Rel 是相對於根目錄的路徑
+public class PccRelItem {
+    public string Rel; public string Stream = ""; public bool IsDir; public long Size; public uint Attr;
+    public long Created; public long Written; public long Changed; public string FileId = ""; public uint Links; public string Hash = "";
+    public string Key { get { return Rel + "\0" + Stream; } }
+}
+public class PccRelProblem { public string Kind; public string Rel; public int Code; }
+public class PccRelList {
+    public List<PccRelItem> Items = new List<PccRelItem>(); public List<PccRelProblem> Problems = new List<PccRelProblem>();
+    public long Bytes; public long Files; public long Dirs; public string LongestRel = ""; public PccRelItem Root;
+}
+// Kind 與 Code（Windows 錯誤碼）由 PowerShell 端轉成中英文訊息
+public class PccRelException : Exception {
+    public string Kind; public string Rel; public int Code;
+    public PccRelException(string kind, string rel, int code) : base(kind + ": " + rel + (code != 0 ? " (Windows error " + code + ")" : "")) { Kind = kind; Rel = rel; Code = code; }
+}
+public static class PccRelocate {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct FindData {
+        public uint Attr; public FT Created; public FT Accessed; public FT Written;
+        public uint SizeHigh; public uint SizeLow; public uint Reserved0; public uint Reserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string AltName;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct HandleInfo {
+        public uint Attr; public FT Created; public FT Accessed; public FT Written; public uint Volume;
+        public uint SizeHigh; public uint SizeLow; public uint Links; public uint IndexHigh; public uint IndexLow;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicInfo { public long Created; public long Accessed; public long Written; public long Changed; public uint Attr; public uint Pad; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct AttrData { public uint Attr; public FT Created; public FT Accessed; public FT Written; public uint SizeHigh; public uint SizeLow; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct IoStatus { public IntPtr Status; public IntPtr Info; }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr FindFirstFileExW(string name, int level, out FindData data, int op, IntPtr filter, int flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool FindNextFileW(IntPtr h, out FindData data);
+    [DllImport("kernel32.dll")] static extern bool FindClose(IntPtr h);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandle(SafeFileHandle h, out HandleInfo info);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileInformationByHandleEx(SafeFileHandle h, int cls, IntPtr buf, uint size);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetFileInformationByHandle(SafeFileHandle h, int cls, ref BasicInfo info, uint size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CopyFileExW(string from, string to, IntPtr cb, IntPtr data, IntPtr cancel, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateDirectoryW(string name, IntPtr sa);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool RemoveDirectoryW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool DeleteFileW(string name);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetFileAttributesW(string name, uint attr);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetFileAttributesExW(string name, int level, out AttrData data);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool CreateHardLinkW(string name, string existing, IntPtr sa);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool MoveFileExW(string from, string to, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, byte[] input, int inSize, byte[] output, int outSize, out int returned, IntPtr overlapped);
+    [DllImport("ntdll.dll")] static extern int NtFlushBuffersFileEx(SafeFileHandle h, uint flags, IntPtr p, uint size, out IoStatus io);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool GetFileSecurityW(string name, uint what, byte[] sd, int size, out int needed);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetFileSecurityW(string name, uint what, byte[] sd);
+
+    const uint READ = 0x80000000, WRITE = 0x40000000, READ_ATTR = 0x80, WRITE_ATTR = 0x100;
+    const uint BACKUP = 0x02000000, NOFOLLOW = 0x00200000;
+    const uint A_RO = 1, A_DIR = 0x10, A_SPARSE = 0x200, A_REPARSE = 0x400, A_COMPRESSED = 0x800, A_OFFLINE = 0x1000, A_ENCRYPTED = 0x4000, A_RECALL_OPEN = 0x40000, A_RECALL_DATA = 0x400000;
+    // 會照抄並核對的屬性：唯讀、隱藏、系統、保存、不編製索引
+    const uint A_KEEP = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
+
+    static string Long(string p) { return p.StartsWith(@"\\?\") ? p : @"\\?\" + p; }
+    static string Join(string root, string rel) { return Long(root) + (rel.Length > 0 ? @"\" + rel : ""); }
+    static long T(FT f) { return ((long)(uint)f.dwHighDateTime << 32) | (uint)f.dwLowDateTime; }
+
+    // 開檔。別的程式（例如防毒軟體）短暫占用時重試幾次；檔案真的在使用中時不會一直等
+    static SafeFileHandle Open(string p, uint access, uint share, uint flags, int tries, out int err) {
+        for (int i = 0; ; i++) {
+            SafeFileHandle h = CreateFileW(p, access, share, IntPtr.Zero, 3, flags, IntPtr.Zero);
+            err = h.IsInvalid ? Marshal.GetLastWin32Error() : 0;
+            if (err == 0) return h;
+            h.Dispose();
+            if ((err != 32 && err != 33) || i + 1 >= tries) return null;
+            System.Threading.Thread.Sleep(200);
+        }
+    }
+
+    // 5.1 的 SHA256.Create() 是 SHA256Managed：比較慢，開啟 FIPS 原則時也不能用，所以優先用系統提供的實作
+    static HashAlgorithm Sha() {
+        Type t = Type.GetType("System.Security.Cryptography.SHA256CryptoServiceProvider, System.Core, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089", false);
+        return t != null ? (HashAlgorithm)Activator.CreateInstance(t) : SHA256.Create();
+    }
+    static string Hash(SafeFileHandle h) {
+        using (FileStream fs = new FileStream(h, FileAccess.Read, 1 << 16))
+        using (HashAlgorithm a = Sha()) {
+            byte[] buf = new byte[1 << 20]; int n;
+            while ((n = fs.Read(buf, 0, buf.Length)) > 0) a.TransformBlock(buf, 0, n, null, 0);
+            a.TransformFinalBlock(buf, 0, 0);
+            return BitConverter.ToString(a.Hash).Replace("-", "");
+        }
+    }
+    static string HashPath(string p, string rel) {
+        int err; SafeFileHandle h = Open(p, READ, 1, NOFOLLOW, 10, out err);
+        if (h == null) throw new PccRelException(err == 32 || err == 33 ? "in-use" : "unreadable", rel, err);
+        using (h) { try { return Hash(h); } catch (IOException e) { throw new PccRelException("unreadable", rel, Marshal.GetHRForException(e) & 0xFFFF); } }
+    }
+
+    static int Info(SafeFileHandle h, PccRelItem it, IntPtr buf) {
+        HandleInfo hi; if (!GetFileInformationByHandle(h, out hi)) return Marshal.GetLastWin32Error();
+        it.Attr = hi.Attr; it.Created = T(hi.Created); it.Written = T(hi.Written); it.Links = hi.Links;
+        it.IsDir = (hi.Attr & A_DIR) != 0;
+        it.Size = it.IsDir ? 0 : ((long)hi.SizeHigh << 32) | hi.SizeLow;
+        it.FileId = hi.IndexHigh.ToString("x8") + hi.IndexLow.ToString("x8");
+        if (!GetFileInformationByHandleEx(h, 0, buf, 40)) return Marshal.GetLastWin32Error();
+        it.Changed = Marshal.ReadInt64(buf, 24);
+        return 0;
+    }
+
+    // 列出 root 底下的所有項目（資料夾排在它的內容之前），不跟進任何連結。不能搬的項目記在 Problems。
+    // hash：同時計算每個檔案與替代資料流的 SHA256。開檔時不允許別人寫入，所以有程式開著要寫的檔案會列為 in-use。
+    public static PccRelList List(string root, bool hash) {
+        PccRelList res = new PccRelList();
+        Dictionary<string, List<PccRelItem>> links = new Dictionary<string, List<PccRelItem>>();
+        Dictionary<string, string> linkHash = new Dictionary<string, string>();
+        IntPtr buf = Marshal.AllocHGlobal(1 << 16);
+        int busy = 0;
+        try {
+            Stack<string> work = new Stack<string>(); work.Push("");
+            while (work.Count > 0) {
+                string dir = work.Pop();
+                int err;
+                PccRelItem di = new PccRelItem(); di.Rel = dir; di.IsDir = true;
+                using (SafeFileHandle h = Open(Join(root, dir), READ_ATTR, 7, BACKUP | (dir.Length > 0 ? NOFOLLOW : 0), 1, out err)) {
+                    if (h == null) { Bad(res, "unreadable", dir, err); continue; }
+                    err = Info(h, di, buf);
+                    if (err != 0) { Bad(res, "unreadable", dir, err); continue; }
+                    if ((di.Attr & A_ENCRYPTED) != 0) Bad(res, "encrypted", dir, 0);
+                    if ((di.Attr & A_COMPRESSED) != 0) Bad(res, "compressed", dir, 0);
+                    foreach (PccRelItem s in Streams(h, di, buf, out err)) Bad(res, "dir-stream", dir + ":" + s.Stream, 0);
+                    if (err != 0) Bad(res, "unreadable", dir, err);
+                    // 區分大小寫的資料夾（WSL 會建立）：一般資料夾放不下只差大小寫的同名檔
+                    if (GetFileInformationByHandleEx(h, 23, buf, 4) && (Marshal.ReadInt32(buf) & 1) != 0) Bad(res, "case-sensitive", dir, 0);
+                }
+                if (dir.Length > 0) { res.Items.Add(di); res.Dirs++; } else res.Root = di;
+                FindData d;
+                IntPtr f = FindFirstFileExW(Join(root, dir) + @"\*", 1, out d, 0, IntPtr.Zero, 2);
+                if (f == new IntPtr(-1)) { err = Marshal.GetLastWin32Error(); if (err != 2) Bad(res, "unreadable", dir, err); continue; }
+                List<string> kids = new List<string>();
+                try {
+                    do {
+                        string name = d.Name;
+                        if (name == "." || name == "..") continue;
+                        string rel = dir.Length > 0 ? dir + @"\" + name : name;
+                        if (rel.Length > res.LongestRel.Length) res.LongestRel = rel;
+                        if ((d.Attr & (A_OFFLINE | A_RECALL_OPEN | A_RECALL_DATA)) != 0) { Bad(res, "cloud-only", rel, 0); continue; }
+                        if ((d.Attr & A_REPARSE) != 0) { Bad(res, "link", rel, 0); continue; }
+                        if ((d.Attr & A_DIR) != 0) { kids.Add(rel); continue; }
+                        if ((d.Attr & A_ENCRYPTED) != 0) { Bad(res, "encrypted", rel, 0); continue; }
+                        if ((d.Attr & A_COMPRESSED) != 0) { Bad(res, "compressed", rel, 0); continue; }
+                        if ((d.Attr & A_SPARSE) != 0) { Bad(res, "sparse", rel, 0); continue; }
+                        PccRelItem it = new PccRelItem(); it.Rel = rel;
+                        List<PccRelItem> streams;
+                        using (SafeFileHandle h = Open(Join(root, rel), READ, 1, NOFOLLOW, busy < 5 ? 5 : 1, out err)) {
+                            if (h == null) { if (err == 32 || err == 33) busy++; Bad(res, err == 32 || err == 33 ? "in-use" : "unreadable", rel, err); continue; }
+                            err = Info(h, it, buf);
+                            if (err == 0 && (it.Attr & (A_REPARSE | A_DIR)) != 0) { Bad(res, "link", rel, 0); continue; }
+                            streams = err == 0 ? Streams(h, it, buf, out err) : null;
+                            if (err != 0) { Bad(res, "unreadable", rel, err); continue; }
+                            if (hash) {
+                                string known;
+                                if (it.Links > 1 && linkHash.TryGetValue(it.FileId, out known)) it.Hash = known;
+                                else {
+                                    try { it.Hash = Hash(h); } catch (IOException e) { Bad(res, "unreadable", rel, Marshal.GetHRForException(e) & 0xFFFF); continue; }
+                                    if (it.Links > 1) linkHash[it.FileId] = it.Hash;
+                                }
+                                foreach (PccRelItem s in streams) s.Hash = HashPath(Join(root, rel) + ":" + s.Stream, rel + ":" + s.Stream);
+                            }
+                        }
+                        res.Items.Add(it); res.Items.AddRange(streams); res.Files++;
+                        List<PccRelItem> group = null;
+                        if (it.Links > 1 && !links.TryGetValue(it.FileId, out group)) { group = new List<PccRelItem>(); links[it.FileId] = group; }
+                        if (group == null || group.Count == 0) { res.Bytes += it.Size; foreach (PccRelItem s in streams) res.Bytes += s.Size; }
+                        if (group != null) group.Add(it);
+                    } while (FindNextFileW(f, out d));
+                    err = Marshal.GetLastWin32Error();
+                    if (err != 18) Bad(res, "unreadable", dir, err);
+                } finally { FindClose(f); }
+                // 反過來放，走訪順序才會和列舉順序相同
+                for (int i = kids.Count - 1; i >= 0; i--) work.Push(kids[i]);
+            }
+            // 硬連結的另一個名稱在資料夾外面：搬走後兩邊不再是同一個檔案，也不會真的釋放空間
+            foreach (List<PccRelItem> g in links.Values) if (g.Count != g[0].Links) Bad(res, "hardlink-outside", g[0].Rel, 0);
+            return res;
+        } finally { Marshal.FreeHGlobal(buf); }
+    }
+    static void Bad(PccRelList res, string kind, string rel, int code) { PccRelProblem p = new PccRelProblem(); p.Kind = kind; p.Rel = rel; p.Code = code; res.Problems.Add(p); }
+
+    // 檔案或資料夾上的替代資料流（不含檔案本身的內容）
+    static List<PccRelItem> Streams(SafeFileHandle h, PccRelItem owner, IntPtr buf, out int err) {
+        List<PccRelItem> list = new List<PccRelItem>(); err = 0;
+        if (!GetFileInformationByHandleEx(h, 7, buf, 1 << 16)) {
+            int e = Marshal.GetLastWin32Error();
+            if (e != 38) err = e;   // 38：沒有任何資料流（一般資料夾）
+            return list;
+        }
+        int at = 0;
+        while (true) {
+            int next = Marshal.ReadInt32(buf, at), len = Marshal.ReadInt32(buf, at + 4);
+            string name = Marshal.PtrToStringUni(new IntPtr(buf.ToInt64() + at + 24), len / 2);
+            if (name != "::$DATA") {
+                PccRelItem s = new PccRelItem(); s.Rel = owner.Rel; s.Stream = name.TrimStart(':'); s.Size = Marshal.ReadInt64(buf, at + 8);
+                s.Written = owner.Written; s.Changed = owner.Changed; s.Attr = owner.Attr; list.Add(s);
+            }
+            if (next == 0) return list;
+            at += next;
+        }
+    }
+
+    // 把 list（List(src, false) 的結果）從 src 複製到還不存在的 dst，並把來源的 SHA256 填進 list。
+    // 每個檔案從開啟、複製到算完雜湊都不允許別人寫入；和 list 不同時丟出 changed。
+    public static void Copy(PccRelList list, string src, string dst) {
+        if (list.Problems.Count > 0) throw new PccRelException(list.Problems[0].Kind, list.Problems[0].Rel, list.Problems[0].Code);
+        if (!CreateDirectoryW(Long(dst), IntPtr.Zero)) throw new PccRelException("create", dst, Marshal.GetLastWin32Error());
+        Dacl(Long(src), Long(dst), "", true);
+        Dictionary<string, PccRelItem> first = new Dictionary<string, PccRelItem>();
+        IntPtr buf = Marshal.AllocHGlobal(64);
+        try {
+            foreach (PccRelItem it in list.Items) {
+                string s = Join(src, it.Rel), d = Join(dst, it.Rel);
+                if (it.IsDir) {
+                    if (!CreateDirectoryW(d, IntPtr.Zero)) throw new PccRelException("create", it.Rel, Marshal.GetLastWin32Error());
+                    Dacl(s, d, it.Rel, false);
+                    continue;
+                }
+                if (it.Stream.Length > 0) { it.Hash = HashPath(s + ":" + it.Stream, it.Rel + ":" + it.Stream); continue; }
+                int err;
+                using (SafeFileHandle h = Open(s, READ, 1, NOFOLLOW, 10, out err)) {
+                    if (h == null) throw new PccRelException(err == 32 || err == 33 ? "in-use" : (err == 2 || err == 3 ? "changed" : "unreadable"), it.Rel, err);
+                    PccRelItem now = new PccRelItem();
+                    err = Info(h, now, buf);
+                    if (err != 0) throw new PccRelException("unreadable", it.Rel, err);
+                    if (now.Size != it.Size || now.Written != it.Written || now.FileId != it.FileId) throw new PccRelException("changed", it.Rel, 0);
+                    PccRelItem f;
+                    if (it.Links > 1 && first.TryGetValue(it.FileId, out f)) {
+                        if (!CreateHardLinkW(d, Join(dst, f.Rel), IntPtr.Zero)) throw new PccRelException("create", it.Rel, Marshal.GetLastWin32Error());
+                        it.Hash = f.Hash;
+                        continue;
+                    }
+                    if (!CopyFileExW(s, d, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1)) throw new PccRelException("copy", it.Rel, Marshal.GetLastWin32Error());
+                    try { it.Hash = Hash(h); } catch (IOException e) { throw new PccRelException("unreadable", it.Rel, Marshal.GetHRForException(e) & 0xFFFF); }
+                    if (it.Links > 1) first[it.FileId] = it;
+                }
+                SetFileAttributesW(d, 0x80);
+                using (SafeFileHandle h = Open(d, WRITE | WRITE_ATTR | READ_ATTR, 1, NOFOLLOW, 25, out err)) {
+                    if (h == null) throw new PccRelException("copy", it.Rel, err);
+                    // 把內容寫到磁碟（不等磁碟快取，最後寫紀錄檔時會一起同步）；ReFS 不支援這個旗標時用一般的 flush
+                    IoStatus io;
+                    if (NtFlushBuffersFileEx(h, 2, IntPtr.Zero, 0, out io) != 0 && !FlushFileBuffers(h)) throw new PccRelException("copy", it.Rel, Marshal.GetLastWin32Error());
+                    SetBasic(h, it, "copy");
+                }
+                Dacl(s, d, it.Rel, false);
+            }
+            // 資料夾的時間與屬性最後才設，放進檔案時才不會又被改掉
+            for (int i = list.Items.Count - 1; i >= -1; i--) {
+                PccRelItem it = i < 0 ? list.Root : list.Items[i];
+                if (!it.IsDir) continue;
+                int err;
+                using (SafeFileHandle h = Open(Join(dst, it.Rel), WRITE_ATTR | READ_ATTR, 7, BACKUP | NOFOLLOW, 10, out err)) {
+                    if (h == null) throw new PccRelException("copy", it.Rel, err);
+                    SetBasic(h, it, "copy");
+                }
+            }
+        } finally { Marshal.FreeHGlobal(buf); }
+    }
+    static void SetBasic(SafeFileHandle h, PccRelItem it, string kind) {
+        BasicInfo b = new BasicInfo(); b.Created = it.Created; b.Written = it.Written;
+        b.Attr = it.Attr & A_KEEP; if (b.Attr == 0) b.Attr = 0x80;
+        if (!SetFileInformationByHandle(h, 0, ref b, 40)) throw new PccRelException(kind, it.Rel, Marshal.GetLastWin32Error());
+    }
+
+    // ---- 存取權限 ----
+    // 新位置（例如 D:\）繼承來的權限通常比使用者資料夾寬，照預設會讓同一台電腦的其他帳號讀得到。
+    // 比對兩邊實際的 ACE（不看是不是繼承來的），不同就把來源的 DACL 套過去；根目錄改成不再繼承，之後底下的新檔案也沿用。
+    static byte[] ReadDacl(string p, string rel) {
+        int need; GetFileSecurityW(p, 4, null, 0, out need);
+        int err = Marshal.GetLastWin32Error();
+        if (need == 0) throw new PccRelException("acl", rel, err);
+        byte[] sd = new byte[need];
+        if (!GetFileSecurityW(p, 4, sd, sd.Length, out need)) throw new PccRelException("acl", rel, Marshal.GetLastWin32Error());
+        return sd;
+    }
+    static string Aces(byte[] sd, bool clear) {
+        // 傳回去掉「繼承而來」旗標後的 ACE；clear 時直接改 sd
+        int at = BitConverter.ToInt32(sd, 16);
+        if ((BitConverter.ToUInt16(sd, 2) & 4) == 0 || at == 0) return "none";
+        int count = BitConverter.ToUInt16(sd, at + 4), p = at + 8;
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < count; i++) {
+            int len = BitConverter.ToUInt16(sd, p + 2);
+            byte flags = (byte)(sd[p + 1] & ~0x10);
+            if (clear) sd[p + 1] = flags;
+            sb.Append(sd[p].ToString("x2")).Append(flags.ToString("x2")).Append(BitConverter.ToString(sd, p + 4, len - 4)).Append(';');
+            p += len;
+        }
+        return sb.ToString();
+    }
+    static void Dacl(string from, string to, string rel, bool root) {
+        byte[] a = ReadDacl(from, rel);
+        string want = Aces(a, false);
+        if (want == Aces(ReadDacl(to, rel), false)) return;
+        if (want == "none") throw new PccRelException("acl", rel, 0);
+        uint what = 4;
+        if (root) {
+            Aces(a, true);
+            ushort c = (ushort)((BitConverter.ToUInt16(a, 2) & ~0x0400) | 0x1000);
+            a[2] = (byte)c; a[3] = (byte)(c >> 8);
+            what |= 0x80000000;
+        }
+        if (!SetFileSecurityW(to, what, a)) throw new PccRelException("acl", rel, Marshal.GetLastWin32Error());
+        if (want != Aces(ReadDacl(to, rel), false)) throw new PccRelException("acl", rel, 0);
+    }
+
+    // ---- 核對 ----
+    // mode "copy"：got 是新位置 List(…, true) 的結果，逐項比對大小、時間、屬性、雜湊與硬連結的對應。
+    // mode "same"：got 是原本那份再列一次的結果，確認複製之後沒有變動；只有 NTFS 變更時間不同時，再算一次雜湊確認。
+    // mode "light"：只比大小、時間與屬性（經由連結讀取時用）。回傳不同的地方（空的表示相同）。
+    public static List<string> Compare(PccRelList want, PccRelList got, string gotRoot, string mode) {
+        List<string> diff = new List<string>();
+        foreach (PccRelProblem p in got.Problems) diff.Add(p.Kind + ": " + p.Rel);
+        Dictionary<string, PccRelItem> g = new Dictionary<string, PccRelItem>(StringComparer.Ordinal);
+        foreach (PccRelItem i in got.Items) g[i.Key] = i;
+        Dictionary<string, string> ids = new Dictionary<string, string>();
+        foreach (PccRelItem w in want.Items) {
+            string name = w.Stream.Length > 0 ? w.Rel + ":" + w.Stream : w.Rel;
+            PccRelItem x;
+            if (!g.TryGetValue(w.Key, out x)) { diff.Add("missing: " + name); continue; }
+            g.Remove(w.Key);
+            if (x.IsDir != w.IsDir) { diff.Add("type: " + name); continue; }
+            if ((x.Attr & A_KEEP) != (w.Attr & A_KEEP)) { diff.Add("attributes: " + name); continue; }
+            if (w.IsDir) continue;
+            if (x.Size != w.Size) { diff.Add("size: " + name); continue; }
+            if (x.Written != w.Written) { diff.Add("time: " + name); continue; }
+            if (mode == "copy" && (w.Hash.Length != 64 || x.Hash != w.Hash)) { diff.Add("hash: " + name); continue; }
+            if (mode == "same" && x.Changed != w.Changed && (w.Hash.Length != 64 || HashPath(Join(gotRoot, w.Rel) + (w.Stream.Length > 0 ? ":" + w.Stream : ""), name) != w.Hash)) { diff.Add("hash: " + name); continue; }
+            if (w.Stream.Length == 0) {
+                if (x.Links != w.Links) { diff.Add("hard links: " + name); continue; }
+                string id;
+                if (w.Links > 1) { if (!ids.TryGetValue(w.FileId, out id)) ids[w.FileId] = x.FileId; else if (id != x.FileId) diff.Add("hard links: " + name); }
+            }
+        }
+        foreach (PccRelItem i in g.Values) diff.Add("extra: " + (i.Stream.Length > 0 ? i.Rel + ":" + i.Stream : i.Rel));
+        return diff;
+    }
+
+    // 移除 root 底下列在 list 裡的項目，最後移除空的 root。清單以外、或和清單不同的項目一律留著，回傳留下的項目。
+    // guard 是空的：root 是已核對過的那份，項目本身的大小與修改時間要和清單相同才刪。
+    // 有 guard：root 是可能不完整的複本，guard 裡對應的檔案要和清單相同（資料確定還在）才刪。
+    public static List<string> Remove(string root, PccRelList list, string guard) {
+        List<string> left = new List<string>();
+        AttrData ad;
+        if (!GetFileAttributesExW(Long(root), 0, out ad)) return left;
+        if ((ad.Attr & A_REPARSE) != 0 || (ad.Attr & A_DIR) == 0) { left.Add(root); return left; }
+        Dictionary<string, PccRelItem> want = new Dictionary<string, PccRelItem>(StringComparer.Ordinal);
+        foreach (PccRelItem i in list.Items) if (i.Stream.Length == 0) want[i.Rel] = i;
+        PccRelList got = List(root, false);
+        // 檔案在使用中之類的問題項目沒有列在 Items，不會被刪；硬連結的另一個名稱已先刪掉時不算問題
+        foreach (PccRelProblem p in got.Problems) if (p.Kind != "hardlink-outside" && p.Rel.Length > 0) left.Add(p.Rel);
+        foreach (PccRelItem i in got.Items) {
+            if (i.IsDir || i.Stream.Length > 0) continue;
+            PccRelItem w; bool ok = want.TryGetValue(i.Rel, out w) && !w.IsDir;
+            if (ok && String.IsNullOrEmpty(guard)) ok = i.Size == w.Size && i.Written == w.Written;
+            else if (ok) ok = GetFileAttributesExW(Join(guard, i.Rel), 0, out ad) && (ad.Attr & (A_DIR | A_REPARSE)) == 0 && (((long)ad.SizeHigh << 32) | ad.SizeLow) == w.Size && T(ad.Written) == w.Written;
+            string p2 = Join(root, i.Rel);
+            if (!ok) { left.Add(i.Rel); continue; }
+            if ((i.Attr & A_RO) != 0) SetFileAttributesW(p2, 0x80);
+            bool gone = false;
+            for (int n = 0; n < 10 && !gone; n++) {
+                gone = DeleteFileW(p2);
+                if (!gone) { int e = Marshal.GetLastWin32Error(); if (e == 2) gone = true; else if (e == 32 || e == 5) System.Threading.Thread.Sleep(100); else break; }
+            }
+            if (!gone) left.Add(i.Rel);
+        }
+        for (int k = got.Items.Count - 1; k >= 0; k--) {
+            PccRelItem i = got.Items[k], w;
+            if (!i.IsDir) continue;
+            if (!want.TryGetValue(i.Rel, out w) || !w.IsDir) { left.Add(i.Rel); continue; }
+            RmDir(Join(root, i.Rel), i.Attr);
+        }
+        if (!RmDir(Long(root), 0) && left.Count == 0) left.Add(root);
+        return left;
+    }
+    static bool RmDir(string p, uint attr) {
+        if ((attr & A_RO) != 0) SetFileAttributesW(p, 0x80);
+        for (int n = 0; n < 10; n++) {
+            if (RemoveDirectoryW(p)) return true;
+            int e = Marshal.GetLastWin32Error();
+            if (e == 2) return true;
+            if (e != 32 && e != 5 && e != 145) return false;
+            if (e == 145 && n >= 2) return false;
+            System.Threading.Thread.Sleep(100);
+        }
+        return false;
+    }
+
+    // ---- 改名、連結 ----
+    // 同一顆磁碟內改名，不覆蓋、不跨磁碟複製。裡面有任何檔案被開啟時 Windows 會拒絕。回傳 0 或 Windows 錯誤碼
+    public static int Rename(string from, string to) {
+        int e = 0;
+        for (int i = 0; i < 10; i++) {
+            if (MoveFileExW(Long(from), Long(to), 8)) return 0;
+            e = Marshal.GetLastWin32Error();
+            if (e != 32 && e != 5) return e;
+            System.Threading.Thread.Sleep(200);
+        }
+        return e;
+    }
+    // attr：原本資料夾的屬性，連結也套用（例如隱藏的資料夾搬走後，連結一樣是隱藏的）
+    public static void CreateJunction(string link, string target, uint attr) {
+        if (!CreateDirectoryW(Long(link), IntPtr.Zero)) throw new PccRelException("link-create", link, Marshal.GetLastWin32Error());
+        byte[] sub = Encoding.Unicode.GetBytes(@"\??\" + target), print = Encoding.Unicode.GetBytes(target);
+        byte[] b = new byte[16 + sub.Length + 2 + print.Length + 2];
+        BitConverter.GetBytes(0xA0000003u).CopyTo(b, 0);
+        BitConverter.GetBytes((ushort)(b.Length - 8)).CopyTo(b, 4);
+        BitConverter.GetBytes((ushort)sub.Length).CopyTo(b, 10);
+        BitConverter.GetBytes((ushort)(sub.Length + 2)).CopyTo(b, 12);
+        BitConverter.GetBytes((ushort)print.Length).CopyTo(b, 14);
+        sub.CopyTo(b, 16); print.CopyTo(b, 16 + sub.Length + 2);
+        int err, n;
+        using (SafeFileHandle h = Open(Long(link), WRITE, 7, BACKUP | NOFOLLOW, 5, out err)) {
+            if (h != null && !DeviceIoControl(h, 0x900A4, b, b.Length, null, 0, out n, IntPtr.Zero)) err = Marshal.GetLastWin32Error();
+        }
+        if (err != 0) { RemoveDirectoryW(Long(link)); throw new PccRelException("link-create", link, err); }
+        if ((attr & A_KEEP & ~A_RO) != 0) SetFileAttributesW(Long(link), attr & A_KEEP & ~A_RO);
+    }
+    // junction 記錄的目標（不跟進）；不是 junction 時回傳 null
+    public static string JunctionTarget(string link) {
+        AttrData ad;
+        if (!GetFileAttributesExW(Long(link), 0, out ad) || (ad.Attr & A_REPARSE) == 0) return null;
+        int err, n; byte[] b = new byte[16384];
+        using (SafeFileHandle h = Open(Long(link), READ_ATTR, 7, BACKUP | NOFOLLOW, 5, out err)) {
+            if (h == null || !DeviceIoControl(h, 0x900A8, null, 0, b, b.Length, out n, IntPtr.Zero)) return null;
+        }
+        if (BitConverter.ToUInt32(b, 0) != 0xA0000003u) return null;
+        string t = Encoding.Unicode.GetString(b, 16 + BitConverter.ToUInt16(b, 8), BitConverter.ToUInt16(b, 10));
+        return (t.StartsWith(@"\??\") ? t.Substring(4) : t).TrimEnd('\\');
+    }
+    // 只移除連結本身：先確認它還是指向 target 的 junction。RemoveDirectory 不會碰到連結指向的內容
+    public static void RemoveJunction(string link, string target) {
+        if (!String.Equals(JunctionTarget(link), target, StringComparison.OrdinalIgnoreCase)) throw new PccRelException("link-changed", link, 0);
+        if (!RemoveDirectoryW(Long(link))) throw new PccRelException("link-remove", link, Marshal.GetLastWin32Error());
+    }
+    // 檔案系統項目的種類（不跟進連結）：none、dir、link、other
+    public static string Kind(string p) {
+        AttrData ad;
+        if (!GetFileAttributesExW(Long(p), 0, out ad)) { int e = Marshal.GetLastWin32Error(); return e == 2 || e == 3 ? "none" : "other"; }
+        return (ad.Attr & A_REPARSE) != 0 ? "link" : (ad.Attr & A_DIR) != 0 ? "dir" : "other";
+    }
+
+    // 磁碟的連接方式（STORAGE_BUS_TYPE）；查不到時 -1，媒體本身是抽取式時 -2。不需要系統管理員
+    public static int BusType(string letter) {
+        int err, n; byte[] o = new byte[1024];
+        using (SafeFileHandle h = Open(@"\\.\" + letter + ":", 0, 3, 0, 1, out err)) {
+            if (h == null || !DeviceIoControl(h, 0x2D1400, new byte[12], 12, o, o.Length, out n, IntPtr.Zero) || n < 32) return -1;
+        }
+        return o[10] != 0 ? -2 : BitConverter.ToInt32(o, 28);
+    }
+
+    // ---- 紀錄檔 ----
+    // 先寫到旁邊的暫存檔、同步到磁碟，再換上去：中途斷電時留下的是完整的舊內容或完整的新內容
+    public static void SaveText(string path, string text) {
+        string tmp = path + ".tmp";
+        using (FileStream fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None)) {
+            byte[] b = new UTF8Encoding(false).GetBytes(text); fs.Write(b, 0, b.Length); fs.Flush(true);
+        }
+        if (!MoveFileExW(Long(tmp), Long(path), 1 | 8)) throw new PccRelException("record", path, Marshal.GetLastWin32Error());
+    }
+    // 逐檔清單（CSV，每一欄都有雙引號；Windows 檔名不能含雙引號）
+    public static void SaveList(PccRelList list, string path) {
+        StringBuilder sb = new StringBuilder("\"Path\",\"Stream\",\"Type\",\"Bytes\",\"SHA256\",\"Written\",\"Created\",\"Attributes\",\"Links\",\"FileId\"\r\n");
+        foreach (PccRelItem i in list.Items)
+            sb.Append('"').Append(String.Join("\",\"", new string[] { i.Rel, i.Stream, i.IsDir ? "dir" : "file", i.Size.ToString(), i.Hash, i.Written.ToString(), i.Created.ToString(), i.Attr.ToString(), i.Links.ToString(), i.FileId })).Append("\"\r\n");
+        SaveText(path, sb.ToString());
+    }
+    public static PccRelList LoadList(string path) {
+        PccRelList res = new PccRelList(); bool head = true;
+        foreach (string line in File.ReadLines(path, Encoding.UTF8)) {
+            if (head) { head = false; continue; }
+            if (line.Length == 0) continue;
+            string[] c = line.Substring(1, line.Length - 2).Split(new string[] { "\",\"" }, StringSplitOptions.None);
+            // 清單只會放相對路徑：含 .. 或磁碟代號的內容不是這裡寫出來的
+            if (c.Length != 10 || c[0].Length == 0 || c[0][0] == '\\' || c[0].IndexOf(':') >= 0 || Array.IndexOf(c[0].Split('\\'), "..") >= 0) throw new PccRelException("record", path, 0);
+            PccRelItem i = new PccRelItem(); i.Rel = c[0]; i.Stream = c[1]; i.IsDir = c[2] == "dir"; i.Size = Int64.Parse(c[3]); i.Hash = c[4];
+            i.Written = Int64.Parse(c[5]); i.Created = Int64.Parse(c[6]); i.Attr = UInt32.Parse(c[7]); i.Links = UInt32.Parse(c[8]); i.FileId = c[9];
+            res.Items.Add(i);
+            if (i.IsDir) res.Dirs++; else if (i.Stream.Length == 0) res.Files++;
+        }
+        return res;
+    }
+}
+'@
+}
+
+function Format-PccRelProblem([string]$Kind, [string]$Rel, [int]$Code = 0) {
+    # 把 C# 回報的問題種類轉成說明
+    $why = switch -CaseSensitive ($Kind) {
+        'link' { Msg '裡面有 junction、符號連結或其他重新解析點（含 WSL 建立的連結），搬走後可能指到錯的地方' 'contains a junction, symbolic link or other reparse point (including links made by WSL) that could point to the wrong place after the move' }
+        'cloud-only' { Msg '內容只在雲端，本機沒有' 'its content is only in the cloud, not on this PC' }
+        'encrypted' { Msg 'EFS 加密的項目，搬到別的磁碟可能解不開或變成沒有加密' 'EFS-encrypted; on another drive it may become unreadable or lose its encryption' }
+        'compressed' { Msg 'NTFS 壓縮的項目，搬過去會變大' 'NTFS-compressed; it would grow when moved' }
+        'sparse' { Msg '稀疏檔（常見於虛擬磁碟），複製後會占滿名目大小' 'a sparse file (often a virtual disk); a copy would take up its full nominal size' }
+        'dir-stream' { Msg '資料夾上有替代資料流，複製不會保留' 'a folder with an alternate data stream, which the copy would not keep' }
+        'case-sensitive' { Msg '區分大小寫的資料夾（WSL 建立），新位置不會保留這個設定' 'a case-sensitive folder (made by WSL); the new location would not keep that setting' }
+        'hardlink-outside' { Msg '硬連結的另一個名稱在這個資料夾外面，搬走不會釋放空間，兩邊也不再是同一個檔案' 'a hard link whose other name is outside this folder; moving it frees no space and the two would stop being the same file' }
+        'in-use' { Msg '正被其他程式使用' 'in use by another program' }
+        'unreadable' { Msg '讀不到' 'cannot be read' }
+        'changed' { Msg '複製期間內容有變動' 'changed while being copied' }
+        'acl' { Msg '存取權限無法套用到新位置' 'its access permissions could not be applied at the new location' }
+        'create' { Msg '無法建立（可能已存在或沒有權限）' 'could not be created (it may already exist, or access is denied)' }
+        'copy' { Msg '複製失敗' 'could not be copied' }
+        'link-create' { Msg '無法建立連結（junction）' 'the junction could not be created' }
+        'link-remove' { Msg '無法移除連結（junction）' 'the junction could not be removed' }
+        'link-changed' { Msg '這個連結已經不是指向搬移後的位置' 'this link no longer points to the moved folder' }
+        'record' { Msg '搬移紀錄檔寫不進去或內容不正確' 'the move record could not be written or is not valid' }
+        default { $Kind }
+    }
+    if ($Code) { $why += " (Windows $Code)" }
+    if ($Rel) { Msg "${Rel}：$why" "${Rel}: $why" } else { $why }
+}
+function Get-PccRelError($ErrorRecord) {
+    # 例外轉成說明；C# 丟出的例外在 PowerShell 裡會被多包一層
+    $e = $ErrorRecord.Exception
+    while ($e) { if ($e.GetType().Name -eq 'PccRelException') { return (Format-PccRelProblem $e.Kind $e.Rel $e.Code) }; $e = $e.InnerException }
+    $ErrorRecord.Exception.GetBaseException().Message
+}
+function Get-PccRelProblemText($List, [int]$Max = 10) {
+    # 不能搬的項目：最多列出幾個，其餘只寫數量
+    @($List.Problems | Select-Object -First $Max | ForEach-Object { '  ' + (Format-PccRelProblem $_.Kind $_.Rel $_.Code) })
+    if ($List.Problems.Count -gt $Max) { Msg "  …另外還有 $($List.Problems.Count - $Max) 個" "  ... and $($List.Problems.Count - $Max) more" }
+}
+
+function Get-PccRelocateTestRoot {
+    # 只給 tests\run-tests.ps1 用：測試環境不一定有第二顆磁碟，設定 PCC_TEST_RELOCATE_ROOT 可以在同一顆磁碟上測試搬移。
+    # 只接受真正的暫存資料夾底下名稱是 pcc-test-* 的資料夾，而且來源與目的地都必須在它裡面才有作用，
+    # 所以環境變數就算被誤設，也不影響使用者的資料夾；桌面版執行腳本前會移除這個變數。有作用時輸出與紀錄都會標示。
+    if (-not $env:PCC_TEST_RELOCATE_ROOT) { return $null }
+    $r = Get-PccFinalPath $env:PCC_TEST_RELOCATE_ROOT
+    $tmp = Get-PccFinalPath ([System.IO.Path]::GetTempPath())
+    if ($r -and $tmp -and (Split-Path $r -Leaf) -like 'pcc-test-*' -and ((Split-Path $r -Parent) -eq $tmp)) { return $r }
+    return $null
+}
+function Invoke-PccRelocateTestStop([string]$At) {
+    # 只在上面的測試資料夾有效：走到指定的步驟就直接結束程序，模擬當機或斷電
+    if ($env:PCC_TEST_RELOCATE_STOP -and $env:PCC_TEST_RELOCATE_STOP -eq $At -and (Get-PccRelocateTestRoot)) { [Environment]::Exit(9) }
+}
+
+function Get-PccSyncRoots {
+    # 雲端同步程式向 Windows 登記的資料夾（OneDrive、iCloud、Dropbox 等），加上 OneDrive 的環境變數
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($v in $env:OneDrive, $env:OneDriveConsumer, $env:OneDriveCommercial) { if ($v) { $list.Add($v) } }
+    foreach ($k in @(Get-ChildItem -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\SyncRootManager' -ErrorAction SilentlyContinue)) {
+        $u = Get-Item -LiteralPath "$($k.PSPath)\UserSyncRoots" -ErrorAction SilentlyContinue
+        if ($u) { foreach ($n in $u.GetValueNames()) { $x = "$($u.GetValue($n))"; if ($x -match '^[A-Za-z]:\\.') { $list.Add($x.TrimEnd('\')) } } }
+    }
+    @($list | Select-Object -Unique)
+}
+$script:PccCloudNames = '^(OneDrive( - .+)?|Dropbox( \(.+\))?|Google ?Drive|My Drive|iCloudDrive|iCloud ?Photos|Box( Sync)?|Nextcloud|ownCloud|MEGA(sync)?|pCloud ?Drive|SynologyDrive|Proton Drive|Creative Cloud Files.*)$'
+function Get-PccCloudReason([string]$P) {
+    foreach ($s in Get-PccSyncRoots) { if ((Test-PccUnder $P $s) -or (Test-PccUnder $s $P)) { return (Msg "雲端同步資料夾（$s）：同步程式不一定支援連結，請在同步程式的設定裡改位置" "a cloud-sync folder ($s): sync apps may not support links; change the location in the sync app instead") } }
+    foreach ($seg in $P.Split('\')) { if ($seg -match $script:PccCloudNames) { return (Msg "看起來是雲端同步資料夾（$seg），請在同步程式的設定裡改位置" "looks like a cloud-sync folder ($seg); change the location in the sync app instead") } }
+    return $null
+}
+
+function Get-PccRelocateSourceReason([string]$P) {
+    # 這個位置不適合搬移的原因；可以搬時回傳 $null。只看位置，不看內容。P 是完整路徑。
+    # 採白名單：只接受自己使用者資料夾底下的資料夾。Windows、Program Files、ProgramData、其他帳號與 C:\ 底下的其他資料夾
+    # 可能有服務、更新程式或別的帳號在用，權限也不同，一律不搬。
+    $profileDir = Get-PccResolved $env:USERPROFILE
+    # 先用既有規則（磁碟根目錄、整個使用者資料夾、系統與程式資料夾、.ssh、.gnupg、PCCleanup），原因比較具體
+    $r = Get-PccUnsafeReason $P 'Recycle'
+    if ($r) { return $r }
+    if (-not (Test-PccUnder $P $profileDir)) { return (Msg "不在使用者資料夾（$profileDir）底下；其他位置可能有系統、服務或其他帳號在使用" "not inside the user folder ($profileDir); other places may be used by the system, services or other accounts") }
+    # AppData 整個不搬：Microsoft Store 程式、低權限（LocalLow）與更新程式會檢查或重建自己的資料夾，常見的大項目是可以清理的快取，或有官方設定可以改位置
+    if (Test-PccUnder $P (Join-Path $profileDir 'AppData')) { return (Msg '應用程式資料夾（AppData）：程式更新或沙箱可能因連結而失敗；快取請用清理功能，或用程式自己的設定改位置' 'an application data folder (AppData): app updates and sandboxes can fail on links; clean caches instead, or change the location in the app itself') }
+    foreach ($n in '.aws', '.azure', '.kube', '.docker', '.password-store') { if (Test-PccUnder $P (Join-Path $profileDir $n)) { return (Msg "存放登入憑證的資料夾（$n）" "a folder that stores credentials ($n)") } }
+    if ($P -match '\.pcc-(old|restoring)-[0-9a-f]{8}(\\|$)') { return (Msg '先前搬移留下的暫存資料夾，請用 relocate-undo.ps1 或 relocate-apply.ps1 -Record 處理' 'a temporary folder left by an earlier move; use relocate-undo.ps1 or relocate-apply.ps1 -Record') }
+    $r = Get-PccCloudReason $P
+    if ($r) { return $r }
+    $known = @(Get-PccKnownUserFolders) + @('Desktop', 'Documents', 'Pictures', 'Videos', 'Music', 'Favorites', 'Contacts', 'Links', 'Searches', 'Saved Games', '3D Objects' | ForEach-Object { Join-Path $profileDir $_ })
+    foreach ($k in $known) { if (Test-PccUnder (Get-PccResolved $k) $P) { return (Msg "Windows 的個人資料夾（$k）本身或它的上層；請用「內容 > 位置」改到其他磁碟。它底下的子資料夾可以搬" "a Windows personal folder ($k) or one of its parents; use Properties > Location to put it on another drive. Subfolders inside it can be moved") } }
+    return $null
+}
+
+function Resolve-PccRelocatePath([string]$Path) {
+    # 把呼叫端給的路徑變成完整路徑，並確認在本機固定磁碟上、路徑上（不含最後一段）沒有連結、subst 或短檔名。不合格時丟出例外。
+    $p = ConvertTo-PccArgPath $Path
+    $why = Get-PccUnsafePathReason $p
+    if ($why) { throw (Msg "這個路徑不能使用：$Path（$why）" "This path cannot be used: $Path ($why)") }
+    $full = (ConvertTo-PccLexicalFullPath $p).TrimEnd('\')
+    $parent = Split-Path $full -Parent
+    if ($parent) {
+        # 往上找到存在的那一層來比對
+        while ($parent -and -not [System.IO.Directory]::Exists($parent)) { $parent = Split-Path $parent -Parent }
+        $final = Get-PccFinalPath $parent
+        if (-not $final -or $final -ne $parent.TrimEnd('\')) { throw (Msg "這個路徑不能使用：$Path（路徑上有連結、subst 磁碟或短檔名，請改用實際位置 $final）" "This path cannot be used: $Path (it goes through a link, a subst drive or a short name; use the real location $final)") }
+    }
+    $full
+}
+function Get-PccVolumeId([string]$Path) {
+    $g = Get-PccFinalPath $Path -VolumeGuid
+    if ($g -match '\{[0-9a-fA-F-]+\}') { $Matches[0].ToLowerInvariant() } else { $null }
+}
+function Get-PccRelocateDriveReason([string]$Letter, [switch]$AllowExternal) {
+    # 這顆磁碟不適合當目的地的原因；可以時回傳 $null
+    Initialize-PccRelocate
+    $why = Get-PccDriveProblem $Letter
+    if ($why) { return (Msg "不是本機固定磁碟（$why）" "not a fixed local drive ($why)") }
+    $d = New-Object System.IO.DriveInfo $Letter
+    if (-not $d.IsReady) { return (Msg '磁碟還沒準備好' 'the drive is not ready') }
+    if ($d.DriveFormat -notin 'NTFS', 'ReFS') { return (Msg "檔案系統是 $($d.DriveFormat)，不能保留權限；需要 NTFS 或 ReFS" "its file system is $($d.DriveFormat), which cannot keep permissions; NTFS or ReFS is needed") }
+    if (-not $AllowExternal) {
+        # USB 外接硬碟在 Windows 也算「固定磁碟」，要看連接方式。拔掉（或 VHD 卸載）之後原位置的連結會失效
+        $bus = [PccRelocate]::BusType($Letter)
+        if ($bus -in -2, 4, 7, 9, 12, 13, 15, 20) { return (Msg '外接、記憶卡、網路或掛載的虛擬磁碟：中斷連接後原位置的連結會失效' 'an external, memory card, network or mounted virtual disk: the link at the original location breaks when it is disconnected') }
+        if ($bus -le 0) { return (Msg '無法確認是不是外接磁碟' 'cannot tell whether it is an external drive') }
+    }
+    return $null
+}
+function Get-PccRelocateReserve([int64]$DriveSize) {
+    # 搬完後目的磁碟至少要留的空間：容量的 5%，最少 2 GB、最多 20 GB
+    [int64][math]::Max(2GB, [math]::Min(20GB, $DriveSize * 0.05))
+}
+function Get-PccRelocateSpaceReason([int64]$Need, [int64]$Free, [int64]$Size) {
+    $keep = Get-PccRelocateReserve $Size
+    if ($Free - $Need -ge $keep) { return $null }
+    Msg "空間不足：需要 $(Format-PccSize $Need)，可用 $(Format-PccSize $Free)，而且搬完後至少要留 $(Format-PccSize $keep)" "not enough space: $(Format-PccSize $Need) needed, $(Format-PccSize $Free) free, and at least $(Format-PccSize $keep) must remain afterwards"
+}
+function Get-PccRelocateNeed($List) {
+    # 需要的空間：內容大小，加上每個檔案與資料夾最多多占一個 4 KB 叢集
+    [int64]($List.Bytes + 4096 * ($List.Files + $List.Dirs + 1))
+}
+
+function Get-PccRelocateUsers {
+    # 看起來正在使用這個資料夾的程式：執行檔在裡面、命令列提到它、或名稱在 Names 裡。只回傳名稱與 PID，不回傳命令列（可能含機密）。
+    # 執行這支腳本的程序與它的上層（agent、終端機）命令列本來就會提到這個路徑，所以不看它們的命令列。
+    # 工作目錄看不到，最後一關是改名：資料夾裡有任何檔案或目前目錄被開著時，Windows 會拒絕改名。
+    param([string[]]$Paths, [string[]]$Names = @())
+    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, ExecutablePath, CommandLine -ErrorAction SilentlyContinue)
+    $byId = @{}; foreach ($p in $all) { $byId[[int]$p.ProcessId] = $p }
+    $mine = @{}; $id = $PID
+    while ($id -and $byId.ContainsKey([int]$id) -and -not $mine.ContainsKey([int]$id)) { $mine[[int]$id] = $true; $id = $byId[[int]$id].ParentProcessId }
+    $want = @($Names | Where-Object { $_ } | ForEach-Object { ($_ -replace '\.exe$', '') + '.exe' })
+    $hits = foreach ($p in $all) {
+        if ([int]$p.ProcessId -eq $PID) { continue }
+        $hit = $want -contains $p.Name
+        foreach ($d in $Paths) {
+            if ($p.ExecutablePath -and (Test-PccUnder $p.ExecutablePath $d)) { $hit = $true }
+            if (-not $hit -and $p.CommandLine -and -not $mine.ContainsKey([int]$p.ProcessId)) {
+                $at = $p.CommandLine.Replace('/', '\').IndexOf($d, [StringComparison]::OrdinalIgnoreCase)
+                # 後面接著其他字元（C:\a 對 C:\ab）不算
+                if ($at -ge 0) { $next = $p.CommandLine.Substring($at + $d.Length); if ($next -notmatch '^[\w.-]') { $hit = $true } }
+            }
+        }
+        if ($hit) { "$($p.Name -replace '\.exe$', '') (PID $($p.ProcessId))" }
+    }
+    @($hits | Select-Object -Unique)
+}
+
+function Get-PccRelocateCatalog {
+    # 常見的大資料夾：搬走後經由連結仍能使用。Procs 是搬移前要關閉的程式；Official 是工具自己提供、應該優先採用的改位置方式。
+    @(
+        @{ Rel = '.cargo'; Name = 'Cargo'; Procs = @('cargo', 'rustc', 'rust-analyzer', 'rustup'); Official = (Msg '環境變數 CARGO_HOME；編譯產物用 CARGO_TARGET_DIR' 'the CARGO_HOME environment variable; CARGO_TARGET_DIR for build output') }
+        @{ Rel = '.rustup'; Name = 'rustup'; Procs = @('cargo', 'rustc', 'rust-analyzer', 'rustup'); Official = (Msg '環境變數 RUSTUP_HOME' 'the RUSTUP_HOME environment variable') }
+        @{ Rel = '.elan'; Name = 'elan (Lean)'; Procs = @('lean', 'lake', 'elan'); Official = (Msg '環境變數 ELAN_HOME' 'the ELAN_HOME environment variable') }
+        @{ Rel = '.m2'; Name = 'Maven'; Procs = @('java'); Official = (Msg 'settings.xml 的 <localRepository>' '<localRepository> in settings.xml') }
+        @{ Rel = '.gradle'; Name = 'Gradle'; Procs = @('java'); Official = (Msg '環境變數 GRADLE_USER_HOME' 'the GRADLE_USER_HOME environment variable') }
+        @{ Rel = '.nuget'; Name = 'NuGet'; Procs = @('dotnet', 'devenv', 'MSBuild'); Official = (Msg '環境變數 NUGET_PACKAGES' 'the NUGET_PACKAGES environment variable') }
+        @{ Rel = '.cache\huggingface'; Name = 'Hugging Face'; Procs = @(); Official = (Msg '環境變數 HF_HOME' 'the HF_HOME environment variable') }
+        @{ Rel = '.ollama'; Name = 'Ollama'; Procs = @('ollama', 'ollama app'); Official = (Msg '環境變數 OLLAMA_MODELS' 'the OLLAMA_MODELS environment variable') }
+        @{ Rel = '.android'; Name = 'Android'; Procs = @('emulator', 'studio64', 'adb'); Official = (Msg '環境變數 ANDROID_AVD_HOME（模擬器）或 ANDROID_USER_HOME' 'the ANDROID_AVD_HOME (emulators) or ANDROID_USER_HOME environment variable') }
+        @{ Rel = 'VirtualBox VMs'; Name = 'VirtualBox'; Procs = @('VirtualBox', 'VBoxSVC', 'VirtualBoxVM', 'VBoxHeadless'); Official = (Msg 'VirtualBox 管理員的「移動」，或 VBoxManage movevm' 'Move in VirtualBox Manager, or VBoxManage movevm') }
+        @{ Rel = '.conda'; Name = 'conda'; Procs = @('conda'); Official = (Msg '.condarc 的 pkgs_dirs、envs_dirs' 'pkgs_dirs and envs_dirs in .condarc') }
+        @{ Rel = 'anaconda3'; Name = 'Anaconda'; Procs = @('conda'); Official = (Msg '.condarc 的 pkgs_dirs、envs_dirs' 'pkgs_dirs and envs_dirs in .condarc') }
+        @{ Rel = 'miniconda3'; Name = 'Miniconda'; Procs = @('conda'); Official = (Msg '.condarc 的 pkgs_dirs、envs_dirs' 'pkgs_dirs and envs_dirs in .condarc') }
+        @{ Rel = 'miniforge3'; Name = 'Miniforge'; Procs = @('conda', 'mamba'); Official = (Msg '.condarc 的 pkgs_dirs、envs_dirs' 'pkgs_dirs and envs_dirs in .condarc') }
+        @{ Rel = '.vscode'; Name = 'VS Code'; Procs = @('Code'); Official = '' }
+        @{ Rel = '.cursor'; Name = 'Cursor'; Procs = @('Cursor'); Official = '' }
+        @{ Rel = '.claude'; Name = 'Claude Code'; Procs = @('claude'); Official = '' }
+        @{ Rel = '.codex'; Name = 'Codex'; Procs = @('codex', 'ChatGPT'); Official = '' }
+        @{ Rel = 'Documents\Codex'; Name = 'Codex'; Procs = @('codex', 'ChatGPT'); Official = '' }
+    )
+}
+function Get-PccRelocateKnown([string]$Path) {
+    # 清單裡和這個路徑相同或包含它的項目（決定要先關閉哪些程式）；沒有時回傳 $null
+    $profileDir = Get-PccResolved $env:USERPROFILE; $docs = [Environment]::GetFolderPath('MyDocuments')
+    foreach ($c in Get-PccRelocateCatalog) {
+        $at = @(Join-Path $profileDir $c.Rel); if ($c.Rel -like 'Documents\*' -and $docs) { $at += Join-Path (Get-PccResolved $docs) $c.Rel.Substring(10) }
+        foreach ($a in $at) { if ((Test-PccUnder $Path $a) -or (Test-PccUnder $a $Path)) { return $c } }
+    }
+    return $null
+}
+
+# ---- 搬移紀錄 ----
+# relocate-<時間>-<id>.json 放在工作階段資料夾，另一份放在新位置旁邊（<新位置>.pcc-relocate.json）。每進入下一步之前先更新 state：
+#   copying → renaming → linking → removing → done；中途失敗並復原成原狀時是 failed。
+#   還原：undo-copying → undo-swapping → undo-removing → undone
+function Save-PccRelocateRecord($Rec, [string]$State) {
+    $Rec.state = $State; $Rec.updatedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
+    $json = $Rec | Select-Object * -ExcludeProperty file | ConvertTo-Json -Depth 4
+    # 新位置旁邊那份放在前面寫：它同時讓新磁碟的寫入快取同步到磁碟。寫不進去時不影響資料，以工作階段那份為準
+    if ([PccRelocate]::Kind((Split-Path $Rec.dest -Parent)) -eq 'dir') { try { [PccRelocate]::SaveText("$($Rec.dest).pcc-relocate.json", $json) } catch { } }
+    [PccRelocate]::SaveText($Rec.file, $json)
+    Invoke-PccRelocateTestStop $State
+}
+function Read-PccRelocateRecord([string]$File) {
+    # 讀取並檢查紀錄。暫存資料夾的名稱由 source／dest／id 推出來，不採用檔案裡寫的
+    Initialize-PccRelocate
+    $bad = Msg "不是有效的搬移紀錄：$File" "Not a valid move record: $File"
+    $rec = try { Read-PccJson $File } catch { $null }
+    if (-not $rec -or "$($rec.tool)" -ne 'pcc-relocate' -or "$($rec.id)" -notmatch '^[0-9a-f]{8}$') { throw $bad }
+    foreach ($n in 'state', 'source', 'dest', 'manifest', 'undoManifest', 'updatedAt', 'freedBytes', 'bytes', 'files', 'testMode', 'attributes') { if (-not $rec.PSObject.Properties[$n]) { throw $bad } }
+    foreach ($n in 'manifest', 'undoManifest') { if ("$($rec.$n)" -notmatch '^relocate-[0-9a-f-]+(-undo)?-files\.csv$') { throw $bad } }
+    foreach ($n in 'source', 'dest') { if ((Resolve-PccRelocatePath $rec.$n) -ne $rec.$n) { throw $bad } }
+    $why = Get-PccRelocateSourceReason $rec.source
+    if ($why) { throw (Msg "拒絕執行：紀錄裡的原位置不能處理（$($rec.source)：$why）" "Refused: the original location in the record cannot be handled ($($rec.source): $why)") }
+    $rec | Add-Member -NotePropertyName file -NotePropertyValue $File -Force
+    $rec
+}
+function Get-PccRelocateNames($Rec) {
+    [pscustomobject]@{ Old = "$($Rec.source).pcc-old-$($Rec.id)"; Restoring = "$($Rec.source).pcc-restoring-$($Rec.id)"; DestOld = "$($Rec.dest).pcc-old-$($Rec.id)" }
+}
+function Get-PccRelocateManifest($Rec, [switch]$Undo) {
+    # 逐檔清單和紀錄放在同一個資料夾
+    $f = Join-Path (Split-Path $Rec.file -Parent) $(if ($Undo) { $Rec.undoManifest } else { $Rec.manifest })
+    if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { throw (Msg "找不到逐檔清單，無法確認哪些檔案可以移除：$f" "The file list is missing, so it is not possible to tell which files can be removed: $f") }
+    [PccRelocate]::LoadList($f)
+}
+function Get-PccFreeBytes([string]$Path) { (New-Object System.IO.DriveInfo $Path.Substring(0, 1)).AvailableFreeSpace }
+
+function Copy-PccRelocateTree($List, [string]$From, [string]$To, [string]$Manifest) {
+    # 複製到還不存在的 To，再把新的那份整個重讀一次、逐項核對。有問題就丟出例外（呼叫端負責清掉不完整的複本）。
+    # 清單先寫一次：中途當掉時，才知道 To 裡面哪些是這次複製出來的
+    [PccRelocate]::SaveList($List, $Manifest)
+    [PccRelocate]::Copy($List, $From, $To)
+    $diff = [PccRelocate]::Compare($List, [PccRelocate]::List($To, $true), $To, 'copy')
+    if ($diff.Count) { throw (Msg "核對不符，共 $($diff.Count) 項（$(@($diff | Select-Object -First 3) -join '; ')）" "Verification failed for $($diff.Count) item(s) ($(@($diff | Select-Object -First 3) -join '; '))") }
+    [PccRelocate]::SaveList($List, $Manifest)
+}
+
+function Restore-PccRelocateOriginal($Rec, $List) {
+    # 還沒移除原本那份之前的復原：拿掉連結、把改名後的原本那份改回來，再清掉新位置的複本。
+    # 完全回到原狀時回傳 $null，否則回傳目前卡住的原因。任何情況都不會刪到唯一的一份資料。
+    $n = Get-PccRelocateNames $Rec
+    $S = $Rec.source; $D = $Rec.dest
+    if ([PccRelocate]::Kind($n.Old) -eq 'dir') {
+        $diff = [PccRelocate]::Compare($List, [PccRelocate]::List($n.Old, $false), $n.Old, 'light')
+        if ($diff.Count) { return (Msg "原本那份（$($n.Old)）不完整或有變動，沒有改回原名" "the original ($($n.Old)) is incomplete or changed, so it was not renamed back") }
+        if ([PccRelocate]::Kind($S) -eq 'link') {
+            # 連結已經生效過：新位置的內容和清單不同，代表有程式已經寫了新資料，不能直接換回舊的
+            if ([PccRelocate]::Compare($List, [PccRelocate]::List($D, $false), $D, 'light').Count) { return (Msg "新位置（$D）已經有新的變動，不能直接換回原本那份" "the new location ($D) already has newer changes, so the original cannot simply be put back") }
+            try { [PccRelocate]::RemoveJunction($S, $D) } catch { return (Get-PccRelError $_) }
+        }
+        if ([PccRelocate]::Kind($S) -ne 'none') { return (Msg "原位置（$S）已經有別的資料夾；原本的資料完整保留在 $($n.Old)" "something else is now at the original location ($S); the original data is intact in $($n.Old)") }
+        $e = [PccRelocate]::Rename($n.Old, $S)
+        if ($e) { return (Msg "無法改回原名（Windows $e）；原本的資料完整保留在 $($n.Old)" "could not be renamed back (Windows $e); the original data is intact in $($n.Old)") }
+    }
+    if ([PccRelocate]::Kind($S) -ne 'dir') { return (Msg "原位置（$S）沒有原本的資料夾" "the original folder is not at $S") }
+    # 只移除原位置還有相同檔案的複本
+    $left = [PccRelocate]::Remove($D, $List, $S)
+    if ($left.Count) { return (Msg "原位置的資料完整，但新位置的複本還有 $($left.Count) 個項目沒有清掉：$D" "the original is intact, but $($left.Count) item(s) of the copy could not be removed: $D") }
+    Remove-PccRelocateSideRecord $Rec
+    return $null
+}
+function Remove-PccRelocateSideRecord($Rec) {
+    $f = "$($Rec.dest).pcc-relocate.json"
+    if ([System.IO.File]::Exists($f)) { try { [System.IO.File]::Delete($f) } catch { } }
+}
+function Get-PccRelocateUndoHint($Rec) {
+    "powershell -ExecutionPolicy Bypass -File `"$(Join-Path $PSScriptRoot 'relocate-undo.ps1')`" -SessionDir `"$(Split-Path $Rec.file -Parent)`" -Record `"$($Rec.file)`" -Apply"
+}
