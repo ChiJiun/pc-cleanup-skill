@@ -105,6 +105,11 @@ fn cli_scans_dry_runs_and_never_deletes_without_a_click() {
         assert_eq!(home.cached_files(), [true, true]);
     }
 
+    // 報告用同一個工作階段產生
+    let (v, code) = home.cli(&["build_report", "--session", &session]);
+    assert_eq!(code, 0, "{v}");
+    assert!(Path::new(v["data"]["reportPath"].as_str().unwrap()).is_file(), "{v}");
+
     // 不在清單裡的路徑、Windows 才有的工具與參數：都不會走到確認
     let (v, code) = home.cli(&["clear_folder", "--session", &session, "--json", &json!({ "path": home.0, "apply": true }).to_string()]);
     assert_eq!((code, &v["ok"]), (1, &json!(false)), "{v}");
