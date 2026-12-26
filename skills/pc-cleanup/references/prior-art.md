@@ -18,8 +18,9 @@ Official cleanup docs used for the "known apps" notes: [Playwright: managing bro
 
 What this skill does differently:
 
-- Focuses on Windows and handles Windows-specific pitfalls such as junctions, hard links, UIPI, and PowerShell 5.1 encoding.
-- Combines cleanup, file organization, and hardware/software health checks in one workflow, ending with a traceable HTML report.
-- Finds cleanable space by general rules (cache folder names, versioned siblings, folder name plus project file) rather than a hand-kept list for every app.
-- Lists git repositories with their size, rebuildable artifacts and last-modified time from the file system only (never runs git or reads anything inside `.git`, follows no links; looks only in common developer folders by default, never in Downloads, Desktop, OneDrive, temp or AppData), and leaves the question of whether a repository is pushed to the user and git; no script deletes a repository, worktree or artifact.
+- On Windows, handles Windows-specific pitfalls such as junctions, hard links, UIPI, and PowerShell 5.1 encoding.
+- On macOS and Linux, permanently deletes only caches on a checked list; the source for each entry is in `scripts/unix/pcclib/allowlist.py`. Everything else is only listed or moved to the Trash.
+- Combines cleanup, file organization (Windows), and hardware/software health checks in one workflow, ending with a traceable HTML report.
+- On Windows, finds cleanable space by general rules (cache folder names, versioned siblings, folder name plus project file) rather than a hand-kept list for every app.
+- On Windows, lists git repositories with their size, rebuildable artifacts and last-modified time from the file system only (never runs git or reads anything inside `.git`, follows no links; looks only in common developer folders by default, never in Downloads, Desktop, OneDrive, temp or AppData), and leaves the question of whether a repository is pushed to the user and git; no script deletes a repository, worktree or artifact.
 - Every script that changes the computer runs as a dry run by default, and every action is written to `actions.jsonl` along with how to undo it.

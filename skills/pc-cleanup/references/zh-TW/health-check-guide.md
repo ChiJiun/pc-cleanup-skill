@@ -1,6 +1,8 @@
 [English](../health-check-guide.md) | 繁體中文
 
-# 健康檢查解讀指南
+# 健康檢查解讀指南（Windows）
+
+> **只適用 Windows**。macOS 與 Linux 請看 [unix-guide.md](unix-guide.md) 的「健康檢查與記憶體」。
 
 | 項目 | 怎麼看 | 門檻 | 常見誤判 |
 |---|---|---|---|

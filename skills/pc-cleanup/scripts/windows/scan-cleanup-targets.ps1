@@ -175,7 +175,7 @@ if ($steamPath) {
     }
 }
 
-Add-Target 'hf-cache' (Msg 'Hugging Face 模型快取' 'Hugging Face model cache') "$U\.cache\huggingface" 'A' (Msg 'clear-folder.ps1；之後用到模型會重新下載' 'clear-folder.ps1; models are re-downloaded when needed')
+Add-Target 'hf-cache' (Msg 'Hugging Face 模型快取' 'Hugging Face model cache') "$U\.cache\huggingface\hub" 'B' (Msg '單獨確認後 clear-folder.ps1；模型要重新下載。只清 hub，不要清整個 huggingface 資料夾（裡面有登入 token）' 'clear-folder.ps1 after a separate confirmation; models must be downloaded again. Clear only hub, never the whole huggingface folder (it holds the login token)')
 Add-Target 'conda-pkgs' (Msg 'conda 套件快取' 'conda package cache') "$U\anaconda3\pkgs" 'A' (Msg 'conda clean --all -y（官方指令）。注意：可能與環境共用硬連結，實際釋放量要以前後磁碟空間比較' 'conda clean --all -y (official command). Note: may share hard links with environments; measure actual savings by comparing free space before and after')
 Add-Target 'miniconda-pkgs' (Msg 'miniconda 套件快取' 'miniconda package cache') "$U\miniconda3\pkgs" 'A' 'conda clean --all -y'
 

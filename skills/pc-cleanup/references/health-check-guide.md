@@ -1,6 +1,8 @@
 English | [繁體中文](zh-TW/health-check-guide.md)
 
-# Health Check Interpretation Guide
+# Health Check Interpretation Guide (Windows)
+
+> Applies to **Windows only**. For macOS and Linux see "Health check and memory" in [unix-guide.md](unix-guide.md).
 
 | Item | What to look at | Threshold | Common false alarms |
 |---|---|---|---|
