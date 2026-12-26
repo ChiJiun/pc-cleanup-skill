@@ -55,7 +55,7 @@ foreach ($w in $walkRoots) {
         $leaf = [System.IO.Path]::GetFileName($f.Path).ToLowerInvariant()
         $big.Add([pscustomobject]@{ Path = $f.Path; Bytes = [int64]$f.Bytes; LastWrite = $(if ($f.LastWrite -eq [datetime]::MinValue) { '' } else { $f.LastWrite.ToString('yyyy-MM-dd') }); SystemFile = ($systemFiles -contains $leaf) })
     }
-    foreach ($n in $r.NotEntered) { $skippedRoots.Add([pscustomobject]@{ Path = $n; Reason = $script:PccNoWalkReason; Code = 'container-layers' }) }
+    foreach ($n in $r.NotEntered) { if (-not (Test-PccSkipListed $skippedRoots $n)) { $skippedRoots.Add([pscustomobject]@{ Path = $n; Reason = $script:PccNoWalkReason; Code = 'container-layers' }) } }
     foreach ($b in $r.Buckets) { $folders.Add([pscustomobject]@{ Parent = $b.Parent; Path = $b.Path; LooseFiles = $b.LooseFiles; Bytes = [int64]$b.Bytes; Files = [int64]$b.Files }) }
     $totals.Add([pscustomobject]@{
         Root = $w.Real; Bytes = [int64]$r.Bytes; Files = [int64]$r.Files; Dirs = [int64]$r.Dirs
@@ -70,7 +70,7 @@ $isRootChild = { param($x) $rootSet -contains (& $norm $x.Parent) }
 $result = [ordered]@{
     collectedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
     roots = @($walkRoots | ForEach-Object { $_.Real }); minSizeMB = $MinSizeMB
-    # 沒有掃描的位置與原因：Code = not-local（不在本機固定磁碟上，或路徑上的連結指到外部）、
+    # 沒有掃描的位置與原因：Code = not-local（不在本機固定磁碟上、路徑上的連結指到外部，或確認不了實際位置）、
     # container-layers（Windows 沙箱／容器的資料，刻意不進入，見 common.ps1 的 PccNoWalkReason；走訪途中遇到的也列在這裡，大小沒有計入）
     skippedRoots = $skippedRoots.ToArray()
     isAdmin = (Test-PccIsAdmin)
@@ -99,7 +99,7 @@ foreach ($t in $result.rootTotals) {
 }
 foreach ($sk in $skippedRoots) {
     if ($sk.Code -eq 'container-layers') { $head.Add((Msg "略過：$($sk.Path)（$($sk.Reason)）" "Skipped: $($sk.Path) ($($sk.Reason))")); continue }
-    $head.Add((Msg "略過（不在本機固定磁碟上，或路徑上的連結指到別處）：$($sk.Path)（$($sk.Reason)）" "Skipped (not on a local fixed drive, or a link on the path leads elsewhere): $($sk.Path) ($($sk.Reason))"))
+    $head.Add((Msg "略過（$(Get-PccSkipText $sk.Reason)）：$($sk.Path)（$($sk.Reason)）" "Skipped ($(Get-PccSkipText $sk.Reason)): $($sk.Path) ($($sk.Reason))"))
 }
 $head.Add((Msg "總耗時 $($result.durationSeconds) 秒" "Total time: $($result.durationSeconds) s"))
 $sysMark = Msg '（系統檔，不能直接刪）' ' (system file, do not delete directly)'

@@ -1002,6 +1002,17 @@ function Get-PccSkipCode([string]$Reason) {
     # Get-PccUnsafePathReason 的原因 → 掃描結果裡的代碼
     if ($Reason -eq $script:PccNoWalkReason) { 'container-layers' } else { 'not-local' }
 }
+function Get-PccSkipText([string]$Reason) {
+    # 代碼是 not-local 時給使用者看的說明：讀不到資料夾或連結時只是「確認不了」，不能說成不在本機
+    if ($Reason -match '(^|: )could not read |link target could not be read') { Msg '無法確認實際位置，所以不掃' 'not scanned because its real location could not be confirmed' }
+    else { Msg '不在本機固定磁碟上，或路徑上的連結指到別處' 'not on a local fixed drive, or a link on the path leads elsewhere' }
+}
+function Test-PccSkipListed($List, [string]$Path) {
+    # 沒有掃的位置清單裡是不是已經有這個路徑（-Roots 同時給了上層與它本身時，走訪途中會再遇到一次）。只比對字串
+    $k = { param($p) ("$p".Replace('/', '\') -replace '^\\\\\?\\', '').TrimEnd('\') }
+    $me = & $k $Path
+    @($List | Where-Object { $_ -and (& $k $_.Path) -eq $me }).Count -gt 0
+}
 function Get-PccUnsafePathReason([string]$Path, [int]$Depth = 0) {
     # 白名單：完整路徑必須是「X:\」開頭、所在磁碟通過 Get-PccDriveProblem，且沿途的 junction／符號連結目標也符合同樣條件。
     # 路徑尾端不存在的部分不檢查（git 開檔會在本機失敗）；其他讀不到的情況、其他種類的 reparse point 都不接受。沒問題回傳 $null。
