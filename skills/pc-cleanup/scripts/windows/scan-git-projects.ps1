@@ -36,7 +36,8 @@ if ($Roots) {
         # 先只用字串與磁碟代號確認是本機固定磁碟上的路徑（路徑上的連結也不能指到網路或抽取式磁碟），才去開啟它；
         # GetFullPath 要放在檢查之後：路徑含 ~ 時它會查檔案系統展開短檔名，UNC 會在檢查前就連到外部主機
         $ra = ConvertTo-PccArgPath $r
-        if (Get-PccUnsafePathReason $ra) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = 'not-local' }; continue }
+        $why = Get-PccUnsafePathReason $ra
+        if ($why) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = (Get-PccSkipCode $why) }; continue }
         $rf = try { [System.IO.Path]::GetFullPath($ra) } catch { $ra }
         if (-not (Test-Path -LiteralPath $rf -PathType Container)) { $scopeSkipped += [pscustomobject]@{ Path = $r; Reason = 'missing' }; continue }
         $rp = Get-PccResolved $rf
@@ -119,16 +120,21 @@ foreach ($h in $hitList) {
         $lw = [datetime]::FromFileTime($walk.NewestFileTime)
         $lastWrite = $lw.ToString('yyyy-MM-ddTHH:mm:ssK'); $recent = ($lw -gt $recentCut)
     }
+    $notEntered = @(Get-PccNotEntered | Where-Object { Test-PccUnder $_.Path $p }).Count
     $projects.Add([pscustomobject]@{
         Name = (Split-Path $p -Leaf); Path = $p; GitKind = $h.GitKind; GitKindText = $kindText[$h.GitKind]
         Bytes = ([int64]$walk.Bytes + $gitBytes + $artBytes); WorkBytes = [int64]$walk.Bytes; GitBytes = $gitBytes
         ArtifactBytes = $artBytes; Artifacts = @($arts | Where-Object { $_.Bytes -ge ([int64]$MinArtifactMB * 1MB) } | Sort-Object Bytes -Descending)
         LastWrite = $lastWrite; Recent = $recent; Links = [int]$walk.SkippedLinks; CloudOnlyFiles = [int64]$walk.CloudOnlyFiles
-        Unreadable = [int]$walk.Errors; Nested = @($nested)
+        # 刻意沒進入的 Windows 容器資料也算讀不到：大小是下限
+        Unreadable = [int]$walk.Errors + $notEntered; Nested = @($nested)
         # 資料夾太多，產物沒有找完（沒找到的產物仍算在 WorkBytes 裡，總大小不受影響）
         ArtifactsTruncated = $artTruncated
     })
 }
+
+# 找專案與量大小時沒有進入的 Windows 容器資料（包含 MaxDepth 以下、量大小時才遇到的）
+$scopeSkipped = @($scopeSkipped) + @(Get-PccNotEntered | ForEach-Object { [pscustomobject]@{ Path = $_.Path; Reason = $_.Code } })
 
 $sumOf = { param($list, $prop) $s = [int64]0; foreach ($x in $list) { $s += [int64]$x.$prop }; $s }
 $noGitNote = Msg '本工具不對 repo 執行 git，也不讀 .git 裡的檔案內容，所以不知道有沒有未提交的修改、有沒有推送。是否已推送、能不能刪，請自己在專案裡用 git 確認（例如 git status、git stash list、git log --branches --not --remotes）。來路不明的專案先不要在裡面執行 git：專案的設定可以讓 git 執行它指定的程式（例如 core.fsmonitor）。' 'This tool does not run git in any repository or read any file inside .git, so it does not know about uncommitted changes or unpushed commits. Check whether a repository is pushed and safe to delete yourself with git in that repository (for example git status, git stash list, git log --branches --not --remotes). Do not run git inside a repository of unknown origin: its settings can make git run a program it names (for example core.fsmonitor).'
@@ -138,7 +144,8 @@ $result = [ordered]@{
     note = $noGitNote
     recentDays = $RecentDays; minArtifactMB = $MinArtifactMB
     roots = @($rootInfo)
-    # 實際找專案的範圍：default 表示用預設的開發資料夾清單；skippedRoots 是沒有掃的位置（在排除清單、不在本機固定磁碟上或不存在）
+    # 實際找專案的範圍：default 表示用預設的開發資料夾清單；skippedRoots 是沒有掃的位置（在排除清單、不在本機固定磁碟上、不存在，
+    # 或 container-layers：Windows 沙箱／容器的資料，刻意不進入，走訪途中遇到的也列在這裡）
     scope = [ordered]@{ default = (-not $Roots); roots = @($rootInfo | ForEach-Object Path); skippedRoots = @($scopeSkipped)
         excludedNames = @($script:PccGitScanSkipNames); excludedPaths = @($excludedPaths) }
     durationSeconds = [math]::Round(((Get-Date) - $t0).TotalSeconds, 1)
@@ -162,7 +169,10 @@ Save-PccJson $result (Join-Path $SessionDir 'git-projects.json')
 
 if ($Roots) { Msg '掃描範圍（-Roots 指定）：' 'Scanned (from -Roots):' } else { Msg '掃描範圍（預設的開發資料夾；下載、桌面、OneDrive、暫存、AppData 不掃，其他位置用 -Roots 指定）：' 'Scanned (default developer folders; Downloads, Desktop, OneDrive, temp and AppData are not scanned; use -Roots for other places):' }
 if ($rootInfo) { foreach ($ri in @($rootInfo)) { "  $($ri.Path)" } } elseif ($Roots) { Msg '  （指定的位置都沒有掃描，原因見下方）' '  (none of the given places were scanned; see the reasons below)' } else { Msg '  （沒有找到任何預設的開發資料夾）' '  (none of the default developer folders exist)' }
-foreach ($sk in @($scopeSkipped)) { Msg "  略過：$($sk.Path)（$($sk.Reason)）" "  skipped: $($sk.Path) ($($sk.Reason))" }
+foreach ($sk in @($scopeSkipped)) {
+    $why = if ($sk.Reason -eq 'container-layers') { $script:PccNoWalkReason } else { $sk.Reason }
+    Msg "  略過：$($sk.Path)（$why）" "  skipped: $($sk.Path) ($why)"
+}
 Msg "找到 $($projects.Count) 個 git 專案（含另外建立的 worktree 與子模組）。" "Found $($projects.Count) git repositories (including linked worktrees and submodules)."
 foreach ($pr in $projects) {
     $when = if ($pr.LastWrite) { $pr.LastWrite -replace 'T.*$', '' } else { Msg '沒有檔案' 'no files' }

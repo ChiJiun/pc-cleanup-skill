@@ -12,6 +12,8 @@ param(
 )
 . "$PSScriptRoot\common.ps1"
 $SessionDir = Get-PccSessionDir $SessionDir
+# Windows 容器的資料（見 common.ps1 的 PccNoWalkReason）：開啟之前先擋下
+if (Test-PccNoWalkArg $Path) { throw (Msg "拒絕清理這個位置：$Path（$script:PccNoWalkReason）" "Refusing to clean this location: $Path ($script:PccNoWalkReason)") }
 if (-not (Test-Path -LiteralPath $Path -PathType Container)) { Msg "不存在，略過：$Path" "Not found, skipped: $Path"; return }
 $Path = (Resolve-Path -LiteralPath $Path).ProviderPath
 # 擋下系統、程式與個人資料夾（規則見 common.ps1 的 Get-PccUnsafeReason；路徑本身是 junction 時也檢查它指向的位置）
@@ -22,6 +24,8 @@ if (-not $Label) { $Label = $Path }
 $running = Get-PccRunningProcesses $ProcessNames
 $stats = Get-PccDirStats $Path
 Msg "$Label：$(Format-PccSize $stats.Bytes)（$($stats.Files) 個檔案）" "${Label}: $(Format-PccSize $stats.Bytes) ($($stats.Files) files)"
+$noWalkNote = (@($stats.NotEntered | ForEach-Object { "$_ ($script:PccNoWalkReason)" }) -join '; ')
+if ($noWalkNote) { Msg "略過，不會刪除：$noWalkNote" "Skipped, will not be deleted: $noWalkNote" }
 if ($running.Count) {
     Msg "中止：$($running -join ', ') 正在執行，請先關閉。" "Aborted: $($running -join ', ') is running. Close it first."
     if ($Apply) {
@@ -43,5 +47,6 @@ $freed = [int64]($before - $after)
 Write-PccAction -SessionDir $SessionDir -Category (Msg '清理' 'Cleanup') -Action (Msg "清除快取：$Label" "Clear cache: $Label") -Target $Path `
     -Command "clear-folder.ps1 -Path `"$Path`" -Apply" -BytesFreed $freed -Result $(if ($fail) { 'partial' } else { 'done' }) `
     -Reversible 'no' -UndoHint (Msg '快取會由程式自動重建，不需要還原' 'The app rebuilds its cache automatically; no restore needed') `
-    -Note (Msg "$fail 個項目被占用而略過" "$fail items skipped (in use)")
-Msg "已釋放 $(Format-PccSize $freed)，$fail 個項目被占用而略過。" "Freed $(Format-PccSize $freed); $fail items skipped (in use)."
+    -Note $(if ($noWalkNote) { Msg "$fail 個項目沒有刪除，其中包含刻意不處理的：$noWalkNote" "$fail items not deleted, including one left alone on purpose: $noWalkNote" } else { Msg "$fail 個項目被占用而略過" "$fail items skipped (in use)" })
+if ($noWalkNote) { Msg "已釋放 $(Format-PccSize $freed)，$fail 個項目沒有刪除（包含上面說明的 Windows 容器資料）。" "Freed $(Format-PccSize $freed); $fail items not deleted (including the Windows container data noted above)." }
+else { Msg "已釋放 $(Format-PccSize $freed)，$fail 個項目被占用而略過。" "Freed $(Format-PccSize $freed); $fail items skipped (in use)." }

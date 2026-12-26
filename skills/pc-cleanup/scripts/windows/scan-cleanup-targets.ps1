@@ -272,6 +272,8 @@ $result = [ordered]@{
     collectedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
     olderThanDays = $OlderThanDays
     targets = @($items | Sort-Object Bytes -Descending)
+    # 刻意沒有進入的位置（Windows 沙箱／容器的資料）；大小沒有計入，包含它的項目是下限
+    skippedRoots = @(Get-PccNotEntered)
     userProfileLinks = $links
     tempTop = $tempTop
     recycleBin = $recycle
@@ -290,6 +292,7 @@ foreach ($i in $result.targets) {
     if ($i.RunningApps.Count) { $note += (Msg "使用中: $($i.RunningApps -join ',')" "in use: $($i.RunningApps -join ',')") }
     "{0,-34} {1,4} {2,10} {3,10}  {4}" -f $i.Name, $i.Risk, (Format-PccSize $i.Bytes), (Format-PccSize $i.OldBytes), ($note -join (Msg '；' '; '))
 }
+Show-PccNotEntered
 Msg "資源回收筒: $($recycle.Count) 項，$(Format-PccSize $recycle.Bytes)" "Recycle Bin: $($recycle.Count) items, $(Format-PccSize $recycle.Bytes)"
 if ($links.Count) { Msg "使用者資料夾中的連結（大小會算在目標磁碟）:" "Links in the user profile (size counts toward the target drive):"; $links | ForEach-Object { "  $($_.Path) -> $($_.Target)" } }
 foreach ($sk in $result.toolQueriesSkipped) { Msg "沒有執行 $($sk.Name)（$($sk.Path)）：它不是從 PATH 裡的完整路徑項目找到的，可能是目前資料夾裡的同名程式，不是你安裝的工具；對應的項目改用預設位置。請檢查 PATH 是否含「.」、相對路徑或不完整的項目。" "Did not run $($sk.Name) ($($sk.Path)): it was not found through a full-path entry of PATH, so it may be a same-named program in the current folder rather than the tool you installed; the default location is used instead. Check whether PATH contains `".`", a relative entry or an incomplete entry." }

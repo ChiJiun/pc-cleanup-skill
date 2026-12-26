@@ -153,6 +153,8 @@ $result = [ordered]@{
     collectedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK')
     isAdmin = $isAdmin
     count = $apps.Count
+    # 刻意沒有進入的位置（Windows 沙箱／容器的資料）；大小沒有計入，包含它的項目是下限
+    skippedRoots = @(Get-PccNotEntered)
     apps = $apps
     lastUsedSources = [ordered]@{
         userAssist = [ordered]@{ status = 'ok'; entries = $userAssist.Count; note = (Msg '只記錄目前使用者從開始功能表、桌面或檔案總管啟動的程式；命令列、其他程式或開機自動啟動的不會記錄。清除過活動記錄後會變少。' 'Only records programs the current user started from the Start menu, desktop or File Explorer; launches from the command line, other programs or at startup are not recorded. Clearing activity history removes entries.') }
@@ -177,4 +179,5 @@ foreach ($a in ($apps | Select-Object -First 30)) {
     $lu = if ($a.LastUsed) { "$($a.LastUsed.date)" } else { $never }
     "{0,10}  {1,-12} {2,-12} {3}" -f $(if ($sz) { Format-PccSize $sz } else { '—' }), $(if ($a.InstallDate) { $a.InstallDate } else { '—' }), $lu, $a.Name
 }
+Show-PccNotEntered
 if ($prefetchStatus -ne 'ok') { Msg '最後使用時間只來自 UserAssist；Prefetch 需要系統管理員才能讀取，所以從命令列或開機啟動的程式可能顯示無紀錄。' 'Last-used dates come only from UserAssist; Prefetch needs administrator rights, so programs started from the command line or at startup may show no record.' }
