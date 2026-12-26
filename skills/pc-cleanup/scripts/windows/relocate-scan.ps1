@@ -61,6 +61,7 @@ $items = @(foreach ($p in $paths) {
     $why = Get-PccRelocateSourceReason $p
     if (-not $why -and $w.CloudOnlyFiles) { $why = Msg '有內容只在雲端的檔案' 'it has files whose content is only in the cloud' }
     if (-not $why -and $w.SkippedLinks) { $why = Msg "裡面有 $($w.SkippedLinks) 個資料夾連結（junction／符號連結）" "it contains $($w.SkippedLinks) folder links (junctions or symbolic links)" }
+    if (-not $why -and $w.NotEntered.Count) { $why = Format-PccRelProblem 'container' $w.NotEntered[0] }
     $item.Status = if ($why) { 'blocked' } else { 'candidate' }; $item.Reason = "$why"
     if ($known) { $item.RunningApps = @(Get-PccRunningProcesses $known.Procs) }
     [pscustomobject]$item
@@ -91,7 +92,7 @@ $official = @(
     [pscustomobject]@{ Tool = 'OneDrive'; How = (Msg '取消連結這台電腦，重新設定時選新的位置' 'unlink this PC, then choose a new location when setting it up again') }
     [pscustomobject]@{ Tool = (Msg '文件、下載、圖片等個人資料夾' 'Documents, Downloads, Pictures and other personal folders'); How = (Msg '資料夾的「內容 > 位置」' 'the folder''s Properties > Location') }
 )
-Save-PccJson ([ordered]@{ collectedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK'); sourceDrive = $sd; minSizeMB = $MinSizeMB; items = @($items); destinations = $destinations; unfinished = $unfinished; officialSettings = $official }) (Join-Path $SessionDir 'relocate-scan.json')
+Save-PccJson ([ordered]@{ collectedAt = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ssK'); sourceDrive = $sd; minSizeMB = $MinSizeMB; items = @($items); destinations = $destinations; unfinished = $unfinished; officialSettings = $official; skippedRoots = @(Get-PccNotEntered) }) (Join-Path $SessionDir 'relocate-scan.json')
 
 Msg "可以搬到其他磁碟的資料夾（$MinSizeMB MB 以上）：" "Folders that can be moved to another drive ($MinSizeMB MB or more):"
 foreach ($i in @($items | Where-Object Status -eq 'candidate')) {
@@ -107,6 +108,7 @@ if ($blocked.Count) {
     Msg '不能搬：' 'Cannot be moved:'
     foreach ($i in $blocked) { '  {0,10}  {1}  {2}' -f (Format-PccSize $i.Bytes), $i.Path, $i.Reason }
 }
+Show-PccNotEntered
 Msg '目的磁碟：' 'Destination drives:'
 if (-not $destinations.Count) { Msg '  沒有其他磁碟' '  no other drive' }
 foreach ($d in $destinations) {

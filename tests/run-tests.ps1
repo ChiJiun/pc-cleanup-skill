@@ -2163,8 +2163,9 @@ try {
         Assert ($r.Code -eq 0 -and -not (Test-Path -LiteralPath "$rlDst\moving") -and (Snap $t) -eq $before) "搬移：處理掉舊版本之後可以結案（$($r.Code)）$(if ($r.Code) { $r.Output })"
         # 同一件事發生在執行中的搬移（不是中斷後）：複製大檔案時改掉前面已經複製過的小檔案
         $t = Small 'live'; $fs = [IO.File]::Create("$t\zz-big.bin"); $fs.SetLength(400MB); $fs.Dispose()
-        $job = Start-Job -ArgumentList "$rlDst\live\a.txt", "$t\a.txt" { param($seen, $f) for ($i = 0; $i -lt 1200; $i++) { if ([IO.File]::Exists($seen)) { Start-Sleep -Milliseconds 300; for ($k = 0; $k -lt 100; $k++) { try { [IO.File]::WriteAllText($f, 'newer version'); return 'written' } catch { Start-Sleep -Milliseconds 20 } } }; Start-Sleep -Milliseconds 50 } }
-        $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply"; [void](Wait-Job $job -Timeout 90); $wrote = @(Receive-Job $job)[-1]; Remove-Job $job -Force; $rec = LastRecord
+        # 假的 USERPROFILE 底下 Start-Job 不能用，改用同一個程序裡的另一個執行緒
+        $job = [PowerShell]::Create().AddScript({ param($seen, $f) for ($i = 0; $i -lt 1200; $i++) { if ([IO.File]::Exists($seen)) { Start-Sleep -Milliseconds 300; for ($k = 0; $k -lt 100; $k++) { try { [IO.File]::WriteAllText($f, 'newer version'); return 'written' } catch { Start-Sleep -Milliseconds 20 } } }; Start-Sleep -Milliseconds 50 } }).AddArgument("$rlDst\live\a.txt").AddArgument("$t\a.txt"); $jobRun = $job.BeginInvoke()
+        $r = RunReloc 'relocate-apply.ps1' "-Path '$t' -DestinationParent '$rlDst' -Apply"; $wrote = @($job.EndInvoke($jobRun))[-1]; $job.Dispose(); $rec = LastRecord
         Assert ($wrote -eq 'written' -and $r.Code -ne 0 -and $r.Output -match '有變動' -and [PccRelocate]::Kind($t) -eq 'dir' -and [IO.File]::ReadAllText("$t\a.txt") -eq 'newer version' -and [IO.File]::Exists("$t\zz-big.bin") -and (Leftover 'live') -le 1) "搬移：執行中來源有變動，停下並改回原位置，新的內容還在（$($r.Code)，$wrote）"
         if ([IO.File]::Exists("$rlDst\live\a.txt")) { [IO.File]::Delete("$rlDst\live\a.txt"); $r = RunReloc 'relocate-undo.ps1' "-Record '$rec' -Apply" }
         [IO.File]::Delete("$t\zz-big.bin")
@@ -2219,6 +2220,17 @@ try {
             try { $r = RunReloc 'relocate-apply.ps1' "-Path '$p' -DestinationParent '$rlDst' -Apply $argv" } finally { if ($held -is [IDisposable]) { $held.Dispose() } }
             Assert ($r.Code -ne 0 -and $r.Output -match $pattern -and [PccRelocate]::Kind($p) -eq 'dir' -and [IO.File]::ReadAllText((Join-Path $p 'f.txt')) -eq 'data' -and -not (Test-Path -LiteralPath "$rlDst\$name")) "搬移：拒絕 $name（$($r.Code)）"
         }
+        Refuse 'has-containers' { param($p) New-Item -ItemType Directory -Path "$p\Microsoft\Windows\containers\Layers\g1" -Force | Out-Null; [IO.File]::WriteAllBytes("$p\Microsoft\Windows\containers\Layers\g1\in.bin", (New-Object byte[] 3MB)); [IO.File]::WriteAllBytes("$p\out.bin", (New-Object byte[] 3MB)) } 'wcifs\.sys'
+        $p = "$rlHome\has-containers"; $l = [PccRelocate]::List($p, $false); $l2 = [PccRelocate]::List("$p\Microsoft\Windows\containers\Layers", $false)
+        Assert ($l.Problems.Count -eq 1 -and $l.Problems[0].Kind -eq 'container' -and -not @($l.Items | Where-Object { $_.Rel -match 'containers' }).Count -and $l2.Items.Count -eq 0 -and $l2.Problems[0].Kind -eq 'container') '搬移：走訪時不進入 Windows 容器的資料'
+        New-Item -ItemType Directory -Path "$rlRoot\nwkeep\Microsoft\Windows\containers\Layers\g1" -Force | Out-Null; $left = @(Remove-PccRelocateCopy $p "$rlRoot\nwkeep" -Partial)
+        Assert (@($left | Where-Object Kind -eq 'container').Count -eq 1 -and [IO.File]::Exists("$p\Microsoft\Windows\containers\Layers\g1\in.bin")) '搬移：移除複本時也不進入，留著並回報'
+        $r = RunReloc 'relocate-scan.ps1' '-MinSizeMB 1'; $scan = Read-PccJson (Join-Path $rlSess 'relocate-scan.json'); $hit = @($scan.items | Where-Object Path -eq $p)
+        Assert ($r.Code -eq 0 -and $hit.Count -eq 1 -and $hit[0].Status -eq 'blocked' -and $hit[0].Reason -match 'wcifs' -and $hit[0].Bytes -lt 4MB -and @($scan.skippedRoots | Where-Object Code -eq 'container-layers').Count -eq 1) '搬移掃描：裡面有 Windows 容器資料的列為不能搬，並列出沒有進入的位置'
+        New-Item -ItemType Directory -Path "$rlHome\plain", "$rlDst\Microsoft\Windows\Containers" -Force | Out-Null
+        foreach ($c in @(@("$p\Microsoft\Windows\containers\Layers", $rlDst), @("$rlHome\plain", "$rlDst\Microsoft\Windows\Containers"), @("$rlHome\plain", "$rlDst\Microsoft\Windows\Containers\new"))) { $r = RunReloc 'relocate-apply.ps1' "-Path '$($c[0])' -DestinationParent '$($c[1])' -Apply"; Assert ($r.Code -ne 0 -and $r.Output -match 'wcifs\.sys' -and [PccRelocate]::Kind($c[0]) -eq 'dir') "搬移：來源或目的地在 Windows 容器資料裡面時拒絕（$(Split-Path $c[0] -Leaf)）" }
+        # 測試結束時的清理也不會進入這個名稱的資料夾，先改名
+        foreach ($d in $p, "$rlRoot\nwkeep", $rlDst) { [IO.Directory]::Move("$d\Microsoft\Windows\Containers", "$d\Microsoft\Windows\c-done") }
         $rlOut = Join-Path $rlRoot 'reloc-outside'; New-Item -ItemType Directory -Path $rlOut | Out-Null
         Refuse 'has-junction' { param($p) New-Item -ItemType Junction -Path "$p\j" -Target $rlOut | Out-Null } 'junction、符號連結'
         Refuse 'has-outside-hardlink' { param($p) New-Item -ItemType HardLink -Path "$rlOut\other.txt" -Target "$p\f.txt" | Out-Null } '硬連結的另一個名稱'

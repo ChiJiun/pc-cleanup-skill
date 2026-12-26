@@ -1122,7 +1122,7 @@ $script:PccArtifactRebuild = @{
 # 不採信狀態檔或先前的清單；確認不了的一律留著並回報。所以不用 Remove-PccTree。
 function Initialize-PccRelocate {
     if ('PccRelocate' -as [type]) { return }
-    Add-Type -TypeDefinition @'
+    Add-Type -TypeDefinition (@'
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -1148,6 +1148,7 @@ public class PccRelException : Exception {
     public PccRelException(string kind, string rel, int code) : base(kind + ": " + rel + (code != 0 ? " (Windows error " + code + ")" : "")) { Kind = kind; Rel = rel; Code = code; }
 }
 public static class PccRelocate {
+/*PCC_NOWALK*/
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct FindData {
         public uint Attr; public FT Created; public FT Accessed; public FT Written;
@@ -1261,6 +1262,8 @@ public static class PccRelocate {
     // hash：同時計算每個檔案與替代資料流的 SHA256。開檔時不允許別人寫入，所以有程式開著要寫的檔案會列為 in-use。
     public static PccRelList List(string root, bool hash) {
         PccRelList res = new PccRelList();
+        // Windows 容器的資料不進入（見 PccNoWalkReason）：起點在裡面，或途中遇到，都列為不能搬的項目
+        if (NoWalk.Hit(root)) { Bad(res, "container", "", 0); return res; }
         Dictionary<string, List<PccRelItem>> links = new Dictionary<string, List<PccRelItem>>();
         Dictionary<string, string> linkHash = new Dictionary<string, string>();
         IntPtr buf = Marshal.AllocHGlobal(1 << 16);
@@ -1295,7 +1298,10 @@ public static class PccRelocate {
                         if (rel.Length > res.LongestRel.Length) res.LongestRel = rel;
                         if ((d.Attr & (A_OFFLINE | A_RECALL_OPEN | A_RECALL_DATA)) != 0) { Bad(res, "cloud-only", rel, 0); continue; }
                         if ((d.Attr & A_REPARSE) != 0) { Bad(res, "link", rel, 0); continue; }
-                        if ((d.Attr & A_DIR) != 0) { kids.Add(rel); continue; }
+                        if ((d.Attr & A_DIR) != 0) {
+                            if (NoWalk.HitChild(name, root + @"\" + rel)) { Bad(res, "container", rel, 0); continue; }
+                            kids.Add(rel); continue;
+                        }
                         if ((d.Attr & A_ENCRYPTED) != 0) { Bad(res, "encrypted", rel, 0); continue; }
                         if ((d.Attr & A_COMPRESSED) != 0) { Bad(res, "compressed", rel, 0); continue; }
                         if ((d.Attr & A_SPARSE) != 0) { Bad(res, "sparse", rel, 0); continue; }
@@ -1725,7 +1731,7 @@ public static class PccRelocate {
         return res;
     }
 }
-'@
+'@.Replace('/*PCC_NOWALK*/', $script:PccNoWalkCs))
 }
 
 function Format-PccRelProblem([string]$Kind, [string]$Rel, [int]$Code = 0) {
@@ -1748,6 +1754,7 @@ function Format-PccRelProblem([string]$Kind, [string]$Rel, [int]$Code = 0) {
         'link-create' { Msg '無法建立連結（junction）' 'the junction could not be created' }
         'link-remove' { Msg '無法移除連結（junction）' 'the junction could not be removed' }
         'link-changed' { Msg '這個連結已經不是指向搬移後的位置' 'this link no longer points to the moved folder' }
+        'container' { Msg 'Windows 沙箱／容器的資料（...\Microsoft\Windows\Containers），列舉它會讓 Windows 的 wcifs.sys 洩漏核心記憶體，所以不進入也不搬' 'Windows Sandbox / container data (...\Microsoft\Windows\Containers); listing it makes the Windows driver wcifs.sys leak kernel memory, so it is neither entered nor moved' }
         'no-copy' { Msg '另一邊沒有這個項目' 'the other side does not have it' }
         'differs' { Msg '和另一邊的內容不同' 'its content differs from the other side' }
         'same-file' { Msg '兩邊其實是同一個檔案，不是獨立的複本' 'both sides are the same file, not separate copies' }
@@ -1838,6 +1845,7 @@ function Get-PccRelocateSourceReason([string]$P) {
     # 這個位置不適合搬移的原因；可以搬時回傳 $null。只看位置，不看內容。P 是完整路徑。
     # 採白名單：只接受自己使用者資料夾底下的資料夾。Windows、Program Files、ProgramData、其他帳號與 C:\ 底下的其他資料夾
     # 可能有服務、更新程式或別的帳號在用，權限也不同，一律不搬。
+    if (Test-PccNoWalkPath $P) { return (Format-PccRelProblem 'container') }
     $profileDir = Get-PccResolved $env:USERPROFILE
     # 先用既有規則（磁碟根目錄、整個使用者資料夾、系統與程式資料夾、.ssh、.gnupg、PCCleanup），原因比較具體
     $r = Get-PccUnsafeReason $P 'Recycle'
@@ -1856,6 +1864,7 @@ function Get-PccRelocateSourceReason([string]$P) {
 
 function Get-PccRelocateDestReason([string]$P) {
     # 這個位置不能當目的地（也不能當成「搬過去的那份」來還原或清除）的原因；可以時回傳 $null。只看位置，不看內容。
+    if (Test-PccNoWalkPath $P) { return (Format-PccRelProblem 'container') }
     $r = Get-PccUnsafeReason $P 'Recycle'
     if (-not $r) { $r = Get-PccCloudReason $P }
     if ($r) { return $r }

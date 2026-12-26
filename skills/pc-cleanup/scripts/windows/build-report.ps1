@@ -233,7 +233,7 @@ A ('<h2>{0}</h2>' -f (Msg '六、掃描摘要' '6. Scan summary'))
 # 去重只比對字串，不用 Get-PccReportKey：GetFullPath 遇到 ~ 會查檔案系統
 $noWalk = [ordered]@{}
 $noWalkRows = @(
-    foreach ($src in $large, $targets, $appData, $apps) { if ($src) { $src.skippedRoots | Where-Object { $_ -and $_.Code -eq 'container-layers' } } }
+    foreach ($src in $large, $targets, $appData, $apps, (Read-PccJson (Join-Path $SessionDir 'relocate-scan.json'))) { if ($src) { $src.skippedRoots | Where-Object { $_ -and $_.Code -eq 'container-layers' } } }
     if ($dev) { $dev.skippedPaths | Where-Object { $_ -and $_.Code -eq 'container-layers' } }
     if ($gitProj -and $gitProj.scope) { $gitProj.scope.skippedRoots | Where-Object { $_ -and $_.Reason -eq 'container-layers' } }
 )
