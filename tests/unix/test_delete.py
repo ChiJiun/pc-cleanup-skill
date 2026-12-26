@@ -111,6 +111,25 @@ class ClearFolder(Base):
         self.assertTrue(os.path.exists(self.path(".cache/pip/a")))
         self.assertEqual({a["result"] for a in self.actions()}, {"skipped"})
 
+    def test_program_opened_during_the_second_check(self):
+        """第二次檢查位置可能要一分鐘。那段時間才打開的程式也要擋下來，而且要留下紀錄。"""
+        fake = Proc(pid=999999, ppid=1, uid=os.getuid(), name="pcc-sleeper", exe="/opt/x/pcc-sleeper", cmd=["pcc-sleeper"], start=1.0)
+        for command in ("clear-folder", "clean-old-files", "trash"):
+            with self.subTest(command):
+                self.file(".cache/pip/a")
+                before, checks, real = self.tree(self.path(".cache")), [], Guard.check
+
+                def check(*a, checks=checks, real=real, **kw):
+                    checks.append(1)
+                    return real(*a, **kw)
+
+                with mock.patch.object(Guard, "check", check), mock.patch("pcclib.delete.time.time", return_value=time.time() + 30 * 86400), \
+                        mock.patch("pcclib.delete.list_procs", lambda _r, checks=checks: [fake] if len(checks) > 1 else []):
+                    code, out, _ = self.cmd(command, "--path", self.path(".cache/pip"), "--process-names", "pcc-sleeper", "--apply")
+                self.assertEqual((code, len(checks)), (3, 2), out)
+                self.assertEqual(self.tree(self.path(".cache")), before)
+        self.assertEqual([a["result"] for a in self.actions(True)], ["skipped"] * 3)
+
     def test_program_working_inside_folder_aborts(self):
         self.file(".cache/pip/a")
         p = subprocess.Popen([sys.executable, "-c", "print('ready', flush=True); import time; time.sleep(60)"], cwd=self.path(".cache/pip"), stdout=subprocess.PIPE)
@@ -355,8 +374,9 @@ class Race(Base):
             return real_unlink(path, *a, **kw)
 
         with mock.patch("os.unlink", evil):
-            code, _, _ = self.cmd("clear-folder", "--path", self.path(".cache/pip"), "--apply")
+            code, out, _ = self.cmd("clear-folder", "--path", self.path(".cache/pip"), "--apply")
         self.assertEqual(code, 1)
+        self.assertIn("Interrupted before it finished", out)
         self.assertEqual(self.actions()[0]["result"], "partial")
         self.assertGreater(self.actions()[0]["bytesFreed"], 0)
 
@@ -370,6 +390,7 @@ class Interrupted(Base):
             self.addCleanup(signal.signal, s, signal.getsignal(s))
             signal.signal(s, signal.SIG_DFL)
         interrupt.install()
+        self.addCleanup(setattr, interrupt, "_hit", False)  # 直接呼叫 Runner 的測試不能看到這裡的中斷
 
     def check(self, where: str, nth: int, send, commands=("clear-folder", "clean-old-files", "trash"), modes=((), ("--apply",))) -> None:
         """第 nth 次呼叫 where 時執行 send(訊號)，再照常做完那個函式。"""
@@ -451,6 +472,8 @@ class Interrupted(Base):
         """等外部指令時收到中斷：不能當成指令失敗就繼續，也不能把指令留在背景。"""
         real, started = subprocess.Popen.communicate, []
         for sig in (signal.SIGINT, signal.SIGTERM):
+            interrupt.install()
+
             def wait(p, *a, sig=sig, **kw):
                 started.append(p)
                 self.send(sig)
@@ -459,6 +482,22 @@ class Interrupted(Base):
             with self.subTest(sig), mock.patch("subprocess.Popen.communicate", wait), self.assertRaises(KeyboardInterrupt):
                 Runner(MountTable.load()).run(["/bin/sh", "-c", "exec sleep 60"])
         self.assertEqual([p.returncode for p in started], [-signal.SIGKILL] * 2)
+
+    def test_while_a_command_is_starting(self):
+        """指令已經啟動、Popen 還沒回傳時收到中斷：也要結束它，不能留在背景。"""
+        real, started, runner = subprocess.Popen, [], Runner(MountTable.load())
+
+        def start(*a, **kw):
+            p = real(*a, **kw)
+            started.append(p)
+            self.addCleanup(p.wait)  # 測試失敗時也不留下程序
+            self.addCleanup(p.kill)
+            self.send(signal.SIGINT)
+            return p
+
+        with mock.patch("subprocess.Popen", start), self.assertRaises(KeyboardInterrupt):
+            runner.run(["/bin/sh", "-c", "exec sleep 60"])
+        self.assertEqual([p.returncode for p in started], [-signal.SIGKILL])
 
 
 class CleanOldFiles(Base):
@@ -760,6 +799,19 @@ class Trash(Base):
         with mock.patch("pcclib.trash.log_action", side_effect=OSError(28, "No space left on device")):
             self.assertEqual(self.cmd("trash", "--path", p, "--apply")[0], 1)
         self.assertTrue(os.path.exists(p))
+
+    def test_result_is_logged_even_if_the_terminal_is_gone(self):
+        """終端機關掉後 print 會出錯。失敗與只搬到一半的結果要先寫進紀錄。"""
+        p, real = self.file("Downloads/a"), trash.out
+        for error, result, text in ((trash.TrashError("x"), "failed", "Not moved"), (trash.Stranded("half moved"), "partial", "half moved")):
+            def closed(line, text=text):
+                if text in line:
+                    raise BrokenPipeError(32, "Broken pipe")
+                real(line)
+
+            with self.subTest(result), mock.patch("pcclib.trash.move_to_trash", side_effect=error), mock.patch("pcclib.trash.out", closed):
+                self.assertEqual(self.cmd("trash", "--path", p, "--apply")[0], 1)
+                self.assertEqual([a["result"] for a in self.actions()][-1:], [result])
 
     def test_mixed_paths(self):
         a, b = self.file("Downloads/a"), self.file(".ssh/id")

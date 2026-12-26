@@ -245,12 +245,16 @@ def _run(args, session: str, purpose: str, label: str, action: str, command: str
         out(msg(f"另有 {plan.shared} 個檔案在別處還有硬連結，刪除後不會釋放空間。", f"{plan.shared} more files have hard links elsewhere, so deleting them frees nothing."))
     if plan.failed:
         out(msg(f"有 {len(plan.failed)} 個項目讀不到或不處理，不在上面的數字裡。", f"{len(plan.failed)} items could not be read or are not handled; they are not counted above."))
-    using = busy(runner, names, target.path)
-    if using:
-        text = ", ".join(using)
-        out(msg(f"中止：{text} 正在執行或正在使用這個資料夾，請先關閉。", f"Aborted: {text} is running or using this folder. Close it first."))
-        if args.apply:
+
+    def in_use() -> bool:
+        text = ", ".join(busy(runner, names, target.path))
+        if text and args.apply:
             log_action(session, category, action, target.path, command, result="skipped", note=msg(f"程式執行中：{text}", f"App running: {text}"))
+        if text:
+            out(msg(f"中止：{text} 正在執行或正在使用這個資料夾，請先關閉。", f"Aborted: {text} is running or using this folder. Close it first."))
+        return bool(text)
+
+    if in_use():
         return EXIT_RUNNING
     if interrupt.hit():
         raise KeyboardInterrupt
@@ -261,6 +265,8 @@ def _run(args, session: str, purpose: str, label: str, action: str, command: str
     again = guard.check(args.path, purpose, args.allow_git_repos)
     if (again.path, again.ident) != (target.path, target.ident):
         raise PccError(msg("檢查之後位置變了，已停止。", "The location changed after it was checked; stopped."))
+    if in_use():  # 上面的位置檢查可能花上一分鐘，這段時間程式可能又打開了
+        return EXIT_RUNNING
     with interrupt.hold():  # 從第一個刪除到寫完紀錄之間，收到中斷只會停下來，不會跳過紀錄
         before = free_bytes(target.path)
         done = sweep(again, mounts, True, cut, exclude, record=purpose == OLD)
@@ -286,6 +292,8 @@ def _run(args, session: str, purpose: str, label: str, action: str, command: str
         except OSError as e:
             raise PccError(msg(f"已刪除 {done.files} 個檔案（{fmt_size(done.bytes)}），但紀錄寫不進去：{_reason(e)}",
                                f"Deleted {done.files} files ({fmt_size(done.bytes)}), but the log could not be written: {_reason(e)}"))
+    if done.interrupted:
+        out(msg("執行到一半被中斷，還沒刪完。已經刪除的無法還原：", "Interrupted before it finished. What was already deleted cannot be restored:"))
     out(msg(f"已刪除 {done.files} 個檔案，釋放 {fmt_size(done.bytes)}，略過 {len(done.failed)} 個。", f"Deleted {done.files} files, freed {fmt_size(done.bytes)}, skipped {len(done.failed)}."))
     if evidence:
         out(msg(f"明細：{os.path.join(session, evidence)}", f"Detail log: {os.path.join(session, evidence)}"))
