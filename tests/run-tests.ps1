@@ -157,9 +157,13 @@ try {
         New-Item -ItemType Junction -Path $lwLog -Target (Join-Path $lw 'out') | Out-Null
         try { Test-LogRefused 'actions.jsonl 是 junction' $lwS '紀錄寫不進去' } finally { cmd /c rmdir "$lwLog" }
         foreach ($t in @(@('連結', $lwFiles[3]), @('斷掉的連結', (Join-Path $lw 'none.jsonl')))) {
+            # Windows PowerShell 5.1 只能對存在的目標建立連結：先建立目標，連結建好後再刪掉
+            $temp = -not (Test-Path -LiteralPath $t[1]); if ($temp) { [IO.File]::WriteAllText($t[1], '') }
             $made = try { New-Item -ItemType SymbolicLink -Path $lwLog -Target $t[1] -ErrorAction Stop | Out-Null; $true } catch { $false }
+            if ($temp) { [IO.File]::Delete($t[1]) }
             if (-not $made) { Write-Host "  （略過 actions.jsonl 是$($t[0])：這個環境不能建立符號連結）"; continue }
             try { Test-LogRefused "actions.jsonl 是$($t[0])" $lwS 'actions.jsonl是連結' } finally { [IO.File]::Delete($lwLog) }
+            if ($temp) { Assert (-not (Test-Path -LiteralPath $t[1])) '不會透過斷掉的連結在別處建立檔案' }
         }
         [IO.File]::WriteAllText($lwLog, ''); (Get-Item -LiteralPath $lwLog).IsReadOnly = $true
         try { Test-LogRefused 'actions.jsonl 唯讀' $lwS '紀錄寫不進去' } finally { (Get-Item -LiteralPath $lwLog).IsReadOnly = $false }
