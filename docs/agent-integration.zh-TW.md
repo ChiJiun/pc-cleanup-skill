@@ -1,4 +1,4 @@
-# 把 Windows PC Cleanup 連接給 AI agent 使用
+# 把 PC Cleanup 連接給 AI agent 使用
 
 [English](agent-integration.md) | 繁體中文
 
@@ -6,13 +6,24 @@ agent 有三種方式可以使用這個工具，選你的 agent 支援的第一�
 
 | 方式 | 適用 | 需要 |
 |---|---|---|
-| **Skill**（PowerShell 腳本＋說明） | Claude Code | 這個 repo，以 plugin 安裝 |
-| **MCP server**（`pc-cleanup.exe --mcp`） | Claude Desktop、Claude Code、OpenAI Codex CLI、Cursor、VS Code／GitHub Copilot，以及任何 stdio MCP 用戶端 | 桌面版（`pc-cleanup.exe`） |
-| **命令列**（`pc-cleanup-cli.exe`）或直接呼叫 PowerShell 腳本 | 不支援 MCP、但能執行指令的 agent | Release 中的 `pc-cleanup-cli.exe`，或這個 repo |
+| **Skill**（腳本＋說明） | Claude Code | 這個 repo，以 plugin 安裝 |
+| **MCP server**（`pc-cleanup --mcp`） | Claude Desktop、Claude Code、OpenAI Codex CLI、Cursor、VS Code／GitHub Copilot，以及任何 stdio MCP 用戶端 | 桌面版 |
+| **命令列**（`pc-cleanup-cli`）或直接呼叫腳本 | 不支援 MCP、但能執行指令的 agent | 桌面版、Release 中的 `pc-cleanup-cli.exe`（Windows），或這個 repo |
 
-透過 MCP 與命令列時，**會改動電腦的動作都會在這台電腦跳出 Windows 確認視窗**，要由人按下「確定」才會執行（直接呼叫 PowerShell 腳本沒有確認視窗）。確認視窗能防什麼、不能防什麼，見[安全說明](#安全說明)。
+透過 MCP 與命令列時，**會改動電腦的動作都會在這台電腦跳出原生確認視窗**，要由人按下「確定」才會執行（直接呼叫腳本沒有確認視窗）。確認視窗能防什麼、不能防什麼，見[安全說明](#安全說明)。
 
-下面範例中的 `C:\path\to\pc-cleanup.exe` 請換成實際路徑。桌面版的「設定 → MCP」會顯示這個路徑，以及可以直接貼上的 JSON 片段。
+下面範例中的 `C:\path\to\pc-cleanup.exe` 請換成實際路徑。桌面版的「設定 → MCP」會顯示這個路徑，以及可以直接貼上的 JSON 片段；`pc-cleanup-cli mcp-config` 會印出同樣的片段。
+
+| 系統 | MCP server 的路徑 | 命令列工具 |
+|---|---|---|
+| Windows 安裝版 | `%LOCALAPPDATA%\PC Cleanup\pc-cleanup.exe`（要寫成完整路徑） | 同一個資料夾的 `pc-cleanup-cli.exe` |
+| Linux deb | `/usr/bin/pc-cleanup` | `/usr/bin/pc-cleanup-cli` |
+| Linux AppImage | AppImage 檔案本身 | AppImage 檔案加 `--cli` |
+| macOS | `/Applications/PC Cleanup.app/Contents/MacOS/pc-cleanup` | 同一個資料夾的 `pc-cleanup-cli` |
+
+以下以 Windows 為例，[Linux 與 macOS](#linux-與-macos) 列出不同的地方；這兩個系統的桌面版是預覽版。
+
+**MCP server 原本叫 `windows-pc-cleanup`（0.2.0 以前）。** Claude Desktop 請在程式的設定頁按「重新連結」，舊項目會改名，不會變成兩份。其他用戶端請自己把項目改名；另外新增一份的話，兩個 server 都會啟動。以舊名稱儲存的工具權限要重新允許。
 
 ## Claude Code
 
@@ -27,14 +38,14 @@ agent 有三種方式可以使用這個工具，選你的 agent 支援的第一�
 
 在終端機的對應指令是 `claude plugin marketplace add ChiJiun/pc-cleanup-skill` 與 `claude plugin install pc-cleanup@pc-cleanup-skill`。安裝 id 的格式是 `<plugin 名稱>@<marketplace 名稱>`，兩個名稱都來自 [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json)（`claude plugin validate .` 驗證通過）。安裝後 skill 名稱是 `pc-cleanup:pc-cleanup`。
 
-不用 marketplace 的話，把 `skills/pc-cleanup` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`。
+不用 marketplace 的話，把 `skills/pc-cleanup` 整個資料夾複製到 `%USERPROFILE%\.claude\skills\`（Windows）或 `~/.claude/skills/`（macOS、Linux）。
 
 來源：<https://code.claude.com/docs/en/plugin-marketplaces>、<https://code.claude.com/docs/en/plugins/marketplace-reference>
 
 ### MCP server
 
 ```powershell
-claude mcp add --transport stdio --scope user windows-pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp
+claude mcp add --transport stdio --scope user pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp
 ```
 
 `--` 之後的內容會原封不動交給 server，所以 `--mcp` 會傳給 `pc-cleanup.exe`。`--scope` 可以是 `local`（預設，只有目前專案）、`project`（寫進專案的 `.mcp.json`）或 `user`（所有專案）。`local` 與 `user` 的設定都存在 `~/.claude.json`。用 `claude mcp list` 確認。
@@ -44,7 +55,7 @@ claude mcp add --transport stdio --scope user windows-pc-cleanup -- "C:\path\to\
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
     }
@@ -65,7 +76,7 @@ skill 與 MCP server 擇一即可；skill 直接執行同一套腳本。
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
     }
@@ -73,7 +84,7 @@ skill 與 MCP server 擇一即可；skill 直接執行同一套腳本。
 }
 ```
 
-`mcpServers` 底下原有的其他項目要保留。完全結束 Claude Desktop 後再開啟。server 的紀錄在 `%APPDATA%\Claude\logs\mcp-server-windows-pc-cleanup.log`。
+`mcpServers` 底下原有的其他項目要保留。完全結束 Claude Desktop 後再開啟。server 的紀錄在 `%APPDATA%\Claude\logs\mcp-server-pc-cleanup.log`。
 
 來源：<https://modelcontextprotocol.io/docs/develop/connect-local-servers>
 
@@ -82,14 +93,14 @@ skill 與 MCP server 擇一即可；skill 直接執行同一套腳本。
 加到 `~/.codex/config.toml`（或受信任專案的 `.codex/config.toml`）：
 
 ```toml
-[mcp_servers.windows-pc-cleanup]
+[mcp_servers.pc-cleanup]
 command = 'C:\path\to\pc-cleanup.exe'
 args = ["--mcp"]
 # Codex 預設每個工具呼叫只等 60 秒；大型掃描可能要數分鐘
 tool_timeout_sec = 900
 ```
 
-單引號是 TOML 的字面字串，反斜線不用跳脫。也可以在終端機執行 `codex mcp add windows-pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp`，再到產生的設定區塊補上 `tool_timeout_sec`。
+單引號是 TOML 的字面字串，反斜線不用跳脫。也可以在終端機執行 `codex mcp add pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp`，再到產生的設定區塊補上 `tool_timeout_sec`。
 
 來源：<https://learn.chatgpt.com/docs/extend/mcp?surface=cli>（舊網址 `developers.openai.com/codex/mcp` 會轉址到這裡；2026-12 查證）
 
@@ -100,7 +111,7 @@ tool_timeout_sec = 900
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "type": "stdio",
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
@@ -118,7 +129,7 @@ tool_timeout_sec = 900
 ```json
 {
   "servers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "type": "stdio",
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
@@ -163,7 +174,7 @@ tool_timeout_sec = 900
 
 ### `pc-cleanup-cli.exe`（命令列）
 
-`pc-cleanup-cli.exe` 是主控台程式，和 MCP 用同一套工具，輸出一個 JSON 物件到 stdout，不會開啟程式視窗。可以從 Release 下載 `windows-pc-cleanup-<版本>-cli-x64.exe` 後改名（安裝檔也會把同一個檔案以 `pc-cleanup-cli.exe` 裝在 `pc-cleanup.exe` 旁邊），或在 `app/src-tauri` 執行 `cargo build --release --bin pc-cleanup-cli` 自行建置。
+`pc-cleanup-cli.exe` 是主控台程式，和 MCP 用同一套工具，輸出一個 JSON 物件到 stdout，不會開啟程式視窗。可以從 Release 下載 `pc-cleanup-<版本>-windows-x64-cli.exe` 後改名（安裝檔也會把同一個檔案以 `pc-cleanup-cli.exe` 裝在 `pc-cleanup.exe` 旁邊），或在 `app/src-tauri` 執行 `cargo build --release --bin pc-cleanup-cli` 自行建置。
 
 ```powershell
 # 列出工具與參數 schema；"mutating": true 代表會改動電腦
@@ -217,9 +228,33 @@ pc-cleanup-cli.exe scan_large_items --json '{"minSizeMB":500}'   # PowerShell 7.
 
 能執行 PowerShell 的 agent 也可以依照 [SKILL.zh-TW.md](../skills/pc-cleanup/SKILL.zh-TW.md)，直接呼叫 `skills/pc-cleanup/scripts/windows/` 裡的腳本。會改動檔案的腳本要加 `-Apply` 才會執行，否則只試跑。**這條路沒有確認視窗**，「每次改動前先詢問」只靠 agent 遵守 SKILL.md。需要確認視窗時請用 `pc-cleanup-cli.exe` 或 MCP。
 
+## Linux 與 macOS
+
+桌面版、MCP server 與命令列的用法相同，下面是不同的地方。
+
+- **需求**：系統標準位置要有 Python 3.9 以上。沒有的話，需要執行腳本的工具都會回錯誤並說明安裝方法。
+- **Claude Desktop 設定檔**：macOS 是 `~/Library/Application Support/Claude/claude_desktop_config.json`，Linux 是 `~/.config/Claude/claude_desktop_config.json`。檔案是連結時，確認視窗會顯示實際要改寫的檔案。程式從 dmg、macOS 的暫時位置，或無法確定檔案位置的 AppImage 執行時，「加入 Claude Desktop」會拒絕。
+- **工具**：多了 `move_to_trash`。沒有 `scan_installed_apps`、`scan_git_projects`、`scan_app_data`、`organize_plan`、`organize_apply`、`organize_undo`，也不會列出。
+- **路徑**：`/` 開頭的完整路徑，不能含 `.` 或 `..` 片段。
+- **`clear_folder` 與 `clean_old_files`** 是永久刪除，只接受查證過的快取名單。**`move_to_trash`** 可以還原，一次一個，必須是同一個工作階段的掃描列出的項目，而且只允許快取與暫存、認得出的開發產物（`node_modules`、`target`、venv 等），以及下載、桌面、文件、圖片、音樂、影片資料夾裡面的個別項目。雲端同步資料夾，以及和垃圾桶不在同一個磁碟的項目會拒絕。
+- **詢問之前**，這三個工具會先試跑。腳本會拒絕或相關程式正在執行時，直接回結果，不跳視窗。
+- **不成功的結果**會帶 `outcome`（MCP 在 `_meta.outcome`）：
+
+| `outcome` | 意思 | CLI 結束代碼 |
+|---|---|---|
+| `not-confirmed` | 視窗被其他原因關閉、5 分鐘逾時，或開不起來 | `3` |
+| `refused` | 安全檢查拒絕，或結果無法記錄，請看 `output` | `1` |
+| `busy` | 相關程式正在執行，什麼都沒動 | `1` |
+| `incomplete` | 只完成一部分，請看 `output` | `1` |
+| `interrupted`、`killed` | 執行到一半停止，請看 `output` 與工作階段紀錄 | `1` |
+
+  使用者按「取消」是 `"cancelled": true`，結束代碼 `3`，和 Windows 相同。
+- **沒有圖形環境就不能改動。** 確認視窗需要桌面。MCP 用戶端常常不傳 `DISPLAY` 或 `WAYLAND_DISPLAY`，這時程式會找你自己的圖形工作階段。經由 SSH、在容器裡或排程執行時，改動一律拒絕。已知限制：X11 系統的 `XAUTHORITY` 檔案放在非標準位置時，用戶端沒有傳這個變數，視窗就開不起來。
+- **直接呼叫腳本**：`skills/pc-cleanup/scripts/unix/pc_cleanup.py <子命令>`，要加 `--apply` 才會執行。這條路同樣沒有確認視窗。
+
 ## 安全說明
 
-- **確認視窗**：MCP、CLI 與桌面版中每個 `apply: true` 的呼叫，都會跳出 Windows 確認視窗，列出實際的資料夾或計畫；預設按鈕是「取消」。視窗會註明要求來自 MCP 用戶端或命令列。確認視窗防的是模型誤判要清理的東西，**不能**防範能在這台電腦任意執行指令的 agent：那樣的 agent 不透過這個工具也能刪檔或操作畫面。
+- **確認視窗**：MCP、CLI 與桌面版中每個 `apply: true` 的呼叫，都會跳出原生確認視窗，列出實際的資料夾或計畫；預設按鈕是「取消」。視窗會註明要求來自 MCP 用戶端或命令列。確認視窗防的是模型誤判要清理的東西，**不能**防範能在這台電腦任意執行指令的 agent：那樣的 agent 不透過這個工具也能刪檔或操作畫面。
 - **範圍檢查**由程式強制，不依賴 agent：`clear_folder`／`clean_old_files` 只接受 `scan_cleanup_targets` 列出的資料夾；整理計畫與紀錄必須在工作階段資料夾內。
 - **MCP 與 CLI 模式不會遮蔽。** 桌面版的 AI 聊天在送到雲端模型前，可以遮蔽使用者名稱、路徑、電腦名稱與電子郵件地址；這只在內建聊天中生效。**MCP 與 CLI 模式下，工具結果（本機路徑、檔名、程式清單）會原樣交給 MCP 用戶端或呼叫的程式**，再由它送給它使用的模型。請選擇你信任、可以處理這些資料的 agent 與模型。
 - 報告與紀錄含有本機路徑與檔名，分享前請先檢查。

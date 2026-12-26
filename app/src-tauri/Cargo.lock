@@ -2744,9 +2744,10 @@ dependencies = [
 
 [[package]]
 name = "pc-cleanup"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
+ "block2",
  "csv",
  "dirs 6.0.0",
  "getrandom 0.3.4",
@@ -2756,6 +2757,7 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "open",
  "regex",
  "reqwest 0.12.28",
  "serde",

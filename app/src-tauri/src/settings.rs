@@ -1,6 +1,6 @@
 //! 使用者設定（存成 JSON）與 API key（存在 Windows 認證管理員、macOS 鑰匙圈或 Linux 的 Secret Service，不寫進任何檔案）。
 
-use crate::platform;
+use crate::platform::{self, KeyAction};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -68,7 +68,7 @@ pub fn check_key_store(zh: bool) -> Result<(), String> {
     }
     match entry("openrouter").and_then(|e| e.get_password()) {
         Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(platform::key_error(&e, zh)),
+        Err(e) => Err(platform::key_error(&e, KeyAction::Save, zh)),
     }
 }
 
@@ -77,17 +77,26 @@ pub fn set_key(provider: &str, key: &str, zh: bool) -> Result<(), String> {
     if key.is_empty() {
         return Err("empty key".into());
     }
-    entry(provider).and_then(|e| e.set_password(key)).map_err(|e| platform::key_error(&e, zh))
+    entry(provider).and_then(|e| e.set_password(key)).map_err(|e| platform::key_error(&e, KeyAction::Save, zh))
 }
 
-pub fn get_key(provider: &str) -> Option<String> {
-    entry(provider).ok()?.get_password().ok().filter(|k| !k.is_empty())
+/// 沒有存過是 Ok(None)；鑰匙圈鎖住、無法使用等讀取失敗是 Err，不可當成沒有設定
+pub fn get_key(provider: &str, zh: bool) -> Result<Option<String>, String> {
+    stored(entry(provider).and_then(|e| e.get_password()), zh)
 }
 
-pub fn delete_key(provider: &str) -> Result<(), String> {
+fn stored(r: keyring::Result<String>, zh: bool) -> Result<Option<String>, String> {
+    match r {
+        Ok(k) => Ok(Some(k).filter(|k| !k.is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(platform::key_error(&e, KeyAction::Read, zh)),
+    }
+}
+
+pub fn delete_key(provider: &str, zh: bool) -> Result<(), String> {
     match entry(provider).and_then(|e| e.delete_credential()) {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(platform::key_error(&e, KeyAction::Delete, zh)),
     }
 }
 
@@ -100,6 +109,17 @@ mod tests {
         assert!(matches!(p, keyring::credential::CredentialPersistence::UntilDelete));
     }
 
+    /// 讀取失敗不能當成沒有設定
+    #[test]
+    fn a_locked_store_is_not_the_same_as_no_key() {
+        let locked = || keyring::Error::NoStorageAccess("locked".into());
+        assert_eq!(super::stored(Err(keyring::Error::NoEntry), true), Ok(None));
+        assert_eq!(super::stored(Ok(String::new()), true), Ok(None));
+        assert_eq!(super::stored(Ok("k".into()), true), Ok(Some("k".into())));
+        assert!(super::stored(Err(locked()), true).unwrap_err().contains("不知道有沒有存過"));
+        assert!(super::stored(Err(locked()), false).unwrap_err().contains("unknown whether"));
+    }
+
     /// 給下一個測試在子行程裡執行；單獨執行時什麼都不做
     #[cfg(target_os = "linux")]
     #[test]
@@ -108,7 +128,8 @@ mod tests {
             let e = super::set_key("openrouter", "not-a-real-key", false).unwrap_err();
             assert!(e.contains("was not saved"), "{e}");
             assert!(super::check_key_store(true).unwrap_err().contains("沒有儲存"));
-            assert!(super::get_key("openrouter").is_none());
+            assert!(super::get_key("openrouter", false).unwrap_err().contains("it is unknown whether"));
+            assert!(super::delete_key("openrouter", false).unwrap_err().contains("was not deleted"));
             println!("probe finished");
         }
     }

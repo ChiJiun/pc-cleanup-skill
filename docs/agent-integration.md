@@ -1,4 +1,4 @@
-# Connecting Windows PC Cleanup to AI agents
+# Connecting PC Cleanup to AI agents
 
 English | [繁體中文](agent-integration.zh-TW.md)
 
@@ -6,13 +6,24 @@ There are three ways for an agent to use this tool. Pick the first one your agen
 
 | Route | Works with | What you need |
 |---|---|---|
-| **Skill** (PowerShell scripts + instructions) | Claude Code | This repo, installed as a plugin |
-| **MCP server** (`pc-cleanup.exe --mcp`) | Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, VS Code / GitHub Copilot, any stdio MCP client | The desktop app (`pc-cleanup.exe`) |
-| **Command line** (`pc-cleanup-cli.exe`) or the PowerShell scripts | Agents without MCP that can run shell commands | `pc-cleanup-cli.exe` from the release, or this repo |
+| **Skill** (scripts + instructions) | Claude Code | This repo, installed as a plugin |
+| **MCP server** (`pc-cleanup --mcp`) | Claude Desktop, Claude Code, OpenAI Codex CLI, Cursor, VS Code / GitHub Copilot, any stdio MCP client | The desktop app |
+| **Command line** (`pc-cleanup-cli`) or the scripts | Agents without MCP that can run shell commands | The desktop app, `pc-cleanup-cli.exe` from the release (Windows), or this repo |
 
-With MCP and the command line, **anything that changes the computer shows a Windows confirmation dialog on this PC**, and a person has to click OK (calling the PowerShell scripts directly has no dialog). See [Safety](#safety) for what the dialog does and does not protect against.
+With MCP and the command line, **anything that changes the computer shows a native confirmation dialog on this computer**, and a person has to click OK (calling the scripts directly has no dialog). See [Safety](#safety) for what the dialog does and does not protect against.
 
-In the examples below, replace `C:\path\to\pc-cleanup.exe` with the real path. The desktop app shows it under **Settings → MCP**, together with a ready-to-paste JSON snippet.
+In the examples below, replace `C:\path\to\pc-cleanup.exe` with the real path. The desktop app shows it under **Settings → MCP**, together with a ready-to-paste JSON snippet; `pc-cleanup-cli mcp-config` prints the same snippet.
+
+| System | Path of the MCP server | Command line tool |
+|---|---|---|
+| Windows, installed | `%LOCALAPPDATA%\PC Cleanup\pc-cleanup.exe` (write the full path) | `pc-cleanup-cli.exe` in the same folder |
+| Linux, deb | `/usr/bin/pc-cleanup` | `/usr/bin/pc-cleanup-cli` |
+| Linux, AppImage | the AppImage file | the AppImage file with `--cli` |
+| macOS | `/Applications/PC Cleanup.app/Contents/MacOS/pc-cleanup` | `pc-cleanup-cli` in the same folder |
+
+The rest of this page is written for Windows. [Linux and macOS](#linux-and-macos) lists what is different there; the desktop app for those systems is a preview.
+
+**The MCP server used to be called `windows-pc-cleanup` (0.2.0 and earlier).** In Claude Desktop, choose **Reconnect** in the app's settings: the old entry is renamed, not duplicated. In other clients, rename the entry yourself; if you add a second one, both servers start. Tool permissions saved under the old name have to be granted again.
 
 ## Claude Code
 
@@ -27,14 +38,14 @@ Inside Claude Code:
 
 From a shell, the equivalent is `claude plugin marketplace add ChiJiun/pc-cleanup-skill` and `claude plugin install pc-cleanup@pc-cleanup-skill`. The install id is `<plugin name>@<marketplace name>`; both names come from [`.claude-plugin/marketplace.json`](../.claude-plugin/marketplace.json), which `claude plugin validate .` passes. The skill then appears as `pc-cleanup:pc-cleanup`.
 
-Without the marketplace, copy `skills/pc-cleanup` into `%USERPROFILE%\.claude\skills\`.
+Without the marketplace, copy `skills/pc-cleanup` into `%USERPROFILE%\.claude\skills\` (Windows) or `~/.claude/skills/` (macOS, Linux).
 
 Source: <https://code.claude.com/docs/en/plugin-marketplaces>, <https://code.claude.com/docs/en/plugins/marketplace-reference>
 
 ### MCP server
 
 ```powershell
-claude mcp add --transport stdio --scope user windows-pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp
+claude mcp add --transport stdio --scope user pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp
 ```
 
 Everything after `--` is passed to the server unchanged, so `--mcp` reaches `pc-cleanup.exe`. `--scope` is `local` (default, this project only), `project` (written to `.mcp.json` in the project), or `user` (all projects). Both `local` and `user` entries are stored in `~/.claude.json`. Check it with `claude mcp list`.
@@ -44,7 +55,7 @@ For a project-scoped `.mcp.json`:
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
     }
@@ -65,7 +76,7 @@ Source: <https://code.claude.com/docs/en/mcp>
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
     }
@@ -73,7 +84,7 @@ Source: <https://code.claude.com/docs/en/mcp>
 }
 ```
 
-Keep any other entries already under `mcpServers`. Quit Claude Desktop completely and start it again. Server logs are in `%APPDATA%\Claude\logs\mcp-server-windows-pc-cleanup.log`.
+Keep any other entries already under `mcpServers`. Quit Claude Desktop completely and start it again. Server logs are in `%APPDATA%\Claude\logs\mcp-server-pc-cleanup.log`.
 
 Source: <https://modelcontextprotocol.io/docs/develop/connect-local-servers>
 
@@ -82,14 +93,14 @@ Source: <https://modelcontextprotocol.io/docs/develop/connect-local-servers>
 Add to `~/.codex/config.toml` (or a trusted project's `.codex/config.toml`):
 
 ```toml
-[mcp_servers.windows-pc-cleanup]
+[mcp_servers.pc-cleanup]
 command = 'C:\path\to\pc-cleanup.exe'
 args = ["--mcp"]
 # Codex waits 60 s per tool call by default; large scans can take several minutes
 tool_timeout_sec = 900
 ```
 
-Single quotes make a TOML literal string, so backslashes need no escaping. Or from a shell: `codex mcp add windows-pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp`, then add `tool_timeout_sec` to the generated table.
+Single quotes make a TOML literal string, so backslashes need no escaping. Or from a shell: `codex mcp add pc-cleanup -- "C:\path\to\pc-cleanup.exe" --mcp`, then add `tool_timeout_sec` to the generated table.
 
 Source: <https://learn.chatgpt.com/docs/extend/mcp?surface=cli> (the old address `developers.openai.com/codex/mcp` redirects here; checked 2026-12)
 
@@ -100,7 +111,7 @@ Create `.cursor/mcp.json` in a project, or `~/.cursor/mcp.json` for every projec
 ```json
 {
   "mcpServers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "type": "stdio",
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
@@ -118,7 +129,7 @@ Source: <https://docs.grok.com/build/agents-window/mcp> (Cursor's documentation;
 ```json
 {
   "servers": {
-    "windows-pc-cleanup": {
+    "pc-cleanup": {
       "type": "stdio",
       "command": "C:\\path\\to\\pc-cleanup.exe",
       "args": ["--mcp"]
@@ -163,7 +174,7 @@ Protocol details for client authors:
 
 ### `pc-cleanup-cli.exe` (command line)
 
-`pc-cleanup-cli.exe` is a console program that uses the same tools as MCP and prints one JSON object to stdout. It never opens the app window. Download `windows-pc-cleanup-<version>-cli-x64.exe` from the release and rename it (the installer also puts the same file, `pc-cleanup-cli.exe`, next to `pc-cleanup.exe`), or build it with `cargo build --release --bin pc-cleanup-cli` in `app/src-tauri`.
+`pc-cleanup-cli.exe` is a console program that uses the same tools as MCP and prints one JSON object to stdout. It never opens the app window. Download `pc-cleanup-<version>-windows-x64-cli.exe` from the release and rename it (the installer also puts the same file, `pc-cleanup-cli.exe`, next to `pc-cleanup.exe`), or build it with `cargo build --release --bin pc-cleanup-cli` in `app/src-tauri`.
 
 ```powershell
 # List tools with their input schemas; "mutating": true means the tool can change the computer
@@ -217,9 +228,33 @@ In these cases pass the arguments with `--json '<JSON>'`, on stdin (`--json -`) 
 
 Agents that can run PowerShell can also call the skill's scripts in `skills/pc-cleanup/scripts/windows/` directly, following [SKILL.md](../skills/pc-cleanup/SKILL.md). Scripts that change files take `-Apply` and do a dry run without it. **This route has no confirmation dialog**; the skill's rule to ask before every change is enforced only by the agent following SKILL.md. Prefer `pc-cleanup-cli.exe` or MCP when you want the dialog.
 
+## Linux and macOS
+
+The desktop app, the MCP server and the command line work the same way, with these differences.
+
+- **Requirement:** Python 3.9 or later in a standard system location. Without it, every tool that runs a script returns an error that explains how to install it.
+- **Claude Desktop settings:** `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `~/.config/Claude/claude_desktop_config.json` on Linux. If the file is a link, the dialog shows the file that will really be rewritten. **Add to Claude Desktop** refuses when the app runs from a dmg, from a temporary macOS location, or from an AppImage whose file cannot be determined.
+- **Tools:** `move_to_trash` is added. `scan_installed_apps`, `scan_git_projects`, `scan_app_data`, `organize_plan`, `organize_apply` and `organize_undo` do not exist there and are not listed.
+- **Paths:** absolute paths that start with `/`, without `.` or `..` parts.
+- **`clear_folder` and `clean_old_files`** delete permanently and accept only caches on a checked list. **`move_to_trash`** can be undone. It takes one item at a time, listed by a scan in the same session, and allows only caches and temp files, recognized build artifacts (`node_modules`, `target`, venv, ...), and single items inside Downloads, Desktop, Documents, Pictures, Music and Movies / Videos. Cloud sync folders and items on a different disk from the Trash are refused.
+- **Before asking,** these three tools do a dry run. If the script would refuse, or a related app is running, the result comes back without a dialog.
+- **Results** that are not a success carry `outcome` (in `_meta.outcome` for MCP):
+
+| `outcome` | Meaning | CLI exit code |
+|---|---|---|
+| `not-confirmed` | The dialog was closed by something else, timed out after 5 minutes, or could not be shown | `3` |
+| `refused` | The safety check refused the item, or the result could not be recorded; read `output` | `1` |
+| `busy` | A related app is running; nothing was changed | `1` |
+| `incomplete` | Only part of it was done; read `output` | `1` |
+| `interrupted`, `killed` | Stopped midway; read `output` and the session log | `1` |
+
+  A click on Cancel is `"cancelled": true` with exit code `3`, as on Windows.
+- **No graphical session, no changes.** The dialog needs a desktop. MCP clients often do not pass `DISPLAY` or `WAYLAND_DISPLAY`; the app then looks for your own graphical session. Over SSH, in a container or in a cron job, changes are refused. Known limitation: on X11 systems that need an `XAUTHORITY` file in a non-standard place, the dialog cannot be shown unless the client passes it.
+- **Scripts directly:** `skills/pc-cleanup/scripts/unix/pc_cleanup.py <subcommand>`; changes need `--apply`. This route has no confirmation dialog either.
+
 ## Safety
 
-- **Confirmation dialog:** every call with `apply: true` (in MCP, CLI and the desktop app) shows a Windows dialog with the exact folder or plan. Cancel is the default button. The dialog says whether the request came from an MCP client or the command line. The dialog guards against a model misjudging what to clean; it is **not** a defense against an agent that can run arbitrary commands on this PC, since such an agent could also delete files or drive the screen without this tool.
+- **Confirmation dialog:** every call with `apply: true` (in MCP, CLI and the desktop app) shows a native dialog with the exact folder or plan. Cancel is the default button. The dialog says whether the request came from an MCP client or the command line. The dialog guards against a model misjudging what to clean; it is **not** a defense against an agent that can run arbitrary commands on this PC, since such an agent could also delete files or drive the screen without this tool.
 - **Scope checks** are enforced in the app, not by the agent: `clear_folder` / `clean_old_files` only accept folders from `scan_cleanup_targets`; organize plans and logs must be inside the session folder.
 - **No redaction in MCP or CLI mode.** The desktop app's chat can mask user names, paths, the computer name and email addresses before sending to a cloud model. That only applies to the built-in chat. **In MCP and CLI mode, tool results (local paths, file names, program lists) are passed unchanged to the MCP client or calling program**, and from there to whatever model it uses. Choose an agent and model you trust with that data.
 - Reports and logs contain local paths and file names. Review them before sharing.

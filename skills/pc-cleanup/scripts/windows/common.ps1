@@ -1,7 +1,7 @@
 ﻿# 共用函式。其他腳本以 . "$PSScriptRoot\common.ps1" 載入。
 # 相容 Windows PowerShell 5.1 與 PowerShell 7。
 
-$script:PccVersion = '0.2.0'
+$script:PccVersion = '0.3.0'
 
 # ---- 語言 ----
 # 所有腳本都可以加 -Lang zh-TW / en。沒指定時依序看：環境變數 PCC_LANG → 工作階段 baseline.json 的 lang → 系統介面語言。

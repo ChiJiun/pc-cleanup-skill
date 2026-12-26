@@ -13,3 +13,11 @@ mod imp;
 compile_error!("only Windows, Linux and macOS are supported");
 
 pub use imp::*;
+
+/// 對金鑰儲存區做什麼時失敗（決定說明文字）
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum KeyAction {
+    Save,
+    Read,
+    Delete,
+}

@@ -7,7 +7,7 @@
 //! - 用絕對路徑的 Python（見 python.rs）直接帶參數陣列執行，不經過 shell。
 
 use super::{ERROR_PREFIX, PythonStatus, RunOutput, python};
-use crate::platform::{data_dir, euid};
+use crate::platform::{data_dir, euid, outside_appimage};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
@@ -172,6 +172,7 @@ fn check_no_extra_files(root: &Path) -> Result<(), String> {
 
 /// 從環境變數拿掉會改變 Python 或動態連結器載入內容的項目；其他保留（腳本要用 XDG_CACHE_HOME 等找快取位置）
 pub(super) fn clean_env(cmd: &mut Command) -> &mut Command {
+    outside_appimage(cmd);
     for (k, _) in std::env::vars_os() {
         let name = k.to_string_lossy();
         if ["PYTHON", "LD_", "DYLD_"].iter().any(|p| name.starts_with(p)) {
@@ -181,13 +182,19 @@ pub(super) fn clean_env(cmd: &mut Command) -> &mut Command {
     cmd
 }
 
+/// -I：不看 PYTHON* 變數、使用者的 site-packages 與目前資料夾；-S：不載入 site（.pth 檔可以執行程式碼）；-B：不寫 __pycache__
+fn isolated_python(python: &Path) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", BOOTSTRAP]);
+    cmd
+}
+
 /// 執行一個子命令。args 直接當成參數陣列傳給 Python；字串一律用 --名稱=值 的形式，值以 - 開頭也不會被當成選項
 pub fn run(root: &Path, sub: &str, args: &[String], lang: &str) -> Result<RunOutput, String> {
     let zh = lang != "en";
     let py = python::find().ok_or_else(|| python::missing_text(zh))?;
-    // -I：不看 PYTHON* 變數、使用者的 site-packages 與目前資料夾；-S：不載入 site（.pth 檔可以執行程式碼）；-B：不寫 __pycache__
-    let mut cmd = Command::new(&py.path);
-    cmd.args(["-I", "-S", "-B", "-X", "utf8", "-c", BOOTSTRAP]).arg(scripts_dir(root)).arg(sub).args(args).arg(format!("--lang={lang}"));
+    let mut cmd = isolated_python(&py.path);
+    cmd.arg(scripts_dir(root)).arg(sub).args(args).arg(format!("--lang={lang}"));
     let out = clean_env(&mut cmd).current_dir("/").stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", py.path.display()))?;
     let mut output = String::from_utf8_lossy(&out.stdout).trim_end().to_string();
     let mut add = |line: &str| {
@@ -322,12 +329,60 @@ mod tests {
         extract_to(&t.0.join("pc-cleanup")).unwrap();
     }
 
+    /// 真的設定這些變數，再看子行程實際收到什麼（用 /usr/bin/env 印出來）
     #[test]
     fn loader_variables_are_removed() {
-        let mut c = Command::new("/bin/true");
+        // macOS 的動態連結器遇到不存在的 DYLD_INSERT_LIBRARIES 會讓測試行程自己起不來，所以用無害的 DYLD_LIBRARY_PATH
+        const BAD: [&str; 6] = ["PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"];
+        if crate::test_probe::rerun("scripts::imp::tests::loader_variables_are_removed", |c| {
+            c.envs(BAD.map(|k| (k, "/nonexistent/pcc-test"))).env("PCC_KEPT", "yes");
+        }) {
+            return;
+        }
+        // macOS 啟動系統程式時會自己拿掉 DYLD_*，所以也直接看準備好的命令
+        let mut c = Command::new("/usr/bin/env");
         clean_env(&mut c);
-        for (k, v) in c.get_envs() {
-            assert!(v.is_none(), "只移除、不新增：{k:?}");
+        let removed: HashSet<String> = c.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        for k in BAD.iter().filter(|k| std::env::var_os(k).is_some()) {
+            assert!(removed.contains(*k), "{k}");
+        }
+        assert!(removed.contains("PYTHONPATH") && removed.contains("LD_PRELOAD"));
+        let text = String::from_utf8(c.output().unwrap().stdout).unwrap();
+        assert!(text.contains("PCC_KEPT=yes") && !text.contains("pcc-test"), "{text}");
+    }
+
+    /// 環境變數與目前資料夾裡有同名模組時都不能載入。clean_env 與 -I 各自都要擋得住，所以分開測
+    #[test]
+    fn planted_modules_are_not_loaded() {
+        let t = Tmp::new("planted");
+        let mark = t.0.join("loaded");
+        // 腳本與 pcclib 自己會載入的標準函式庫與套件名稱
+        for m in ["json", "argparse", "shlex", "pcclib", "pc_cleanup", "sitecustomize", "usercustomize"] {
+            fs::write(t.0.join(format!("{m}.py")), format!("open({:?}, 'a').write('{m} ')\n", mark.to_string_lossy())).unwrap();
+        }
+        let root = extract_to(&t.0.join("pc-cleanup")).unwrap();
+        let py = python::find().unwrap();
+        // 先確認陷阱有效：不隔離時真的會載入
+        let plain = Command::new(&py.path).args(["-B", "-c", "import json"]).env("PYTHONPATH", &t.0).current_dir(&t.0).output().unwrap();
+        assert!(mark.is_file(), "{plain:?}");
+        fs::remove_file(&mark).unwrap();
+        // 只有 -I（沒有清環境變數，目前資料夾就是陷阱所在）
+        let out = isolated_python(&py.path).arg(scripts_dir(&root)).args(["measure-free", "--lang=en"]).env("PYTHONPATH", &t.0).current_dir(&t.0).output().unwrap();
+        assert!(out.status.success() && !mark.exists(), "{out:?}");
+        // 正式的執行方式
+        if crate::test_probe::rerun("scripts::imp::tests::planted_modules_are_not_loaded_probe", |c| {
+            c.env("PCC_TEST_ROOT", &root).env("PYTHONPATH", &t.0).env("PYTHONINSPECT", "1").current_dir(&t.0);
+        }) {
+            assert!(!mark.exists(), "{:?}", fs::read_to_string(&mark));
+        }
+    }
+
+    /// 由上一個測試在子行程裡執行；單獨執行時什麼都不做
+    #[test]
+    fn planted_modules_are_not_loaded_probe() {
+        if let Some(root) = std::env::var_os("PCC_TEST_ROOT") {
+            let r = run(Path::new(&root), "measure-free", &[], "en").unwrap();
+            assert_eq!(r.exit_code, 0, "{}", r.output);
         }
     }
 }

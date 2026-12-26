@@ -28,6 +28,8 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
   // OpenRouter
   const [orBusy, setOrBusy] = useState(false);
   const [orHasKey, setOrHasKey] = useState(false);
+  /** 金鑰儲存區讀不到的原因；這時不知道有沒有登入過 */
+  const [orKeyError, setOrKeyError] = useState<string | null>(null);
 
   // Claude Desktop
   const [cd, setCd] = useState<ClaudeDesktopStatus | null>(null);
@@ -38,7 +40,16 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
   const [localBusy, setLocalBusy] = useState(false);
 
   function refresh() {
-    api.hasApiKey("openrouter").then(setOrHasKey).catch(() => setOrHasKey(false));
+    api
+      .hasApiKey("openrouter")
+      .then((v) => {
+        setOrHasKey(v);
+        setOrKeyError(null);
+      })
+      .catch((e) => {
+        setOrHasKey(false);
+        setOrKeyError(errorText(e));
+      });
     api.claudeDesktopStatus().then(setCd).catch((e) => setError(errorText(e)));
   }
 
@@ -114,9 +125,11 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
   const cdLabel = !cd
     ? null
     : cd.connected
-      ? cd.pointsToThisExe
-        ? { cls: "pill-ok", text: t("connect.cd.connected") }
-        : { cls: "pill-pending", text: t("connect.cd.stale") }
+      ? !cd.pointsToThisExe
+        ? { cls: "pill-pending", text: t("connect.cd.stale") }
+        : cd.legacyName
+          ? { cls: "pill-pending", text: t("connect.cd.legacy") }
+          : { cls: "pill-ok", text: t("connect.cd.connected") }
       : { cls: "pill-pending", text: t("connect.cd.notConnected") };
 
   return (
@@ -130,6 +143,7 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
         {t("connect.or.title")} {orHasKey && <span className="pill pill-ok">{t("connect.or.connected")}</span>}
       </h3>
       <p className="small">{t("connect.or.desc")}</p>
+      {orKeyError && <p className="muted small">{orKeyError}</p>}
       <div className="actions">
         <button type="button" className="btn-primary" onClick={openrouterLogin} disabled={orBusy}>
           {orHasKey ? t("connect.or.relogin") : t("connect.or.button")}
@@ -160,7 +174,7 @@ export function ConnectCard({ settings, onApplied, onKeyChanged }: Props) {
       )}
       {cd?.found && !cd.invalidJson && (
         <div className="actions">
-          {(!cd.connected || !cd.pointsToThisExe) && (
+          {(!cd.connected || !cd.pointsToThisExe || cd.legacyName) && (
             <button type="button" className="btn-primary" onClick={() => claudeDesktop(true)} disabled={cdBusy}>
               {cd.connected ? t("connect.cd.reconnect") : t("connect.cd.add")}
             </button>

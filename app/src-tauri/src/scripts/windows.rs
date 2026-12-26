@@ -44,6 +44,7 @@ static FILES: &[(&str, &str, &[u8])] = embed![
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn app_data_dir() -> PathBuf {
+    // 沿用 0.2.0 以前的名稱（見 platform/windows.rs 的 KEYRING_SERVICE）
     dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("WindowsPcCleanup")
 }
 

@@ -116,12 +116,29 @@ mod gtk_dialog {
         let labels: Vec<gtk::Label> = area.children().into_iter().filter_map(|w| w.downcast().ok()).collect();
         assert!(labels.iter().all(|l| !l.uses_markup() && !l.uses_underline()));
         assert_eq!(labels[0].text(), BODY);
+        // 沒有空白的長路徑可以在字元間斷行，不會把視窗撐出螢幕
+        assert!(labels.iter().all(|l| l.wraps() && l.line_wrap_mode() == gtk::pango::WrapMode::WordChar));
         // 預設按鈕是「取消」，而且兩個按鈕都存在
         let cancel = d.widget_for_response(ResponseType::Cancel).unwrap().downcast::<gtk::Button>().unwrap();
         let ok = d.widget_for_response(ResponseType::Ok).unwrap().downcast::<gtk::Button>().unwrap();
         assert_eq!((cancel.label().as_deref(), ok.label().as_deref()), (Some("取消"), Some("確定")));
         assert_eq!(d.default_widget().as_ref(), Some(cancel.upcast_ref::<gtk::Widget>()));
         assert!(cancel.is_focus());
+        // 「確定」一開始不能按；視窗顯示約 1 秒後才可以（這裡只看狀態，不按）
+        assert!(!ok.is_sensitive() && cancel.is_sensitive());
+        let states = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
+        for ms in [300, 1500] {
+            let (d, ok, states) = (d.clone(), ok.clone(), states.clone());
+            gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(ms), move || {
+                states.borrow_mut().push(ok.is_sensitive());
+                if ms == 1500 {
+                    d.response(ResponseType::Cancel);
+                }
+            });
+        }
+        assert!(!dialog::answer(&d));
+        assert_eq!(*states.borrow(), [false, true]);
+        d.hide();
         // 取消、關閉視窗、Esc、視窗被移除都不是同意
         for r in [ResponseType::Cancel, ResponseType::DeleteEvent, ResponseType::Close, ResponseType::None, ResponseType::Accept, ResponseType::Yes, ResponseType::Apply] {
             let d = dialog::build("t", BODY, "確定", "取消").unwrap();
@@ -155,5 +172,13 @@ mod appkit_dialog {
         let (cancel, ok) = (b.objectAtIndex(0), b.objectAtIndex(1));
         assert_eq!((cancel.title().to_string(), cancel.keyEquivalent().to_string()), ("取消".into(), "\r".into()));
         assert_eq!((ok.title().to_string(), ok.keyEquivalent().to_string()), ("確定".into(), String::new()));
+        // 「確定」一開始不能按，約 1 秒後才可以（這裡只看狀態，不按）
+        assert!(!ok.isEnabled() && cancel.isEnabled());
+        dialog::enable_ok_later(&a);
+        let wait = |seconds: f64| objc2_foundation::NSRunLoop::currentRunLoop().runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(seconds));
+        wait(0.3);
+        assert!(!ok.isEnabled());
+        wait(1.5);
+        assert!(ok.isEnabled());
     }
 }

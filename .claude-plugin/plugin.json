@@ -1,6 +1,6 @@
 {
   "name": "pc-cleanup",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Scan, tiered cleanup, and hardware/software health check for Windows, macOS and Linux, plus file organization on Windows. Confirms before every change and ends with a traceable HTML report. English and Traditional Chinese (Windows、macOS、Linux 電腦清理與健康檢查，中英雙語).",
   "author": {
     "name": "ChiJiun"

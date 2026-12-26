@@ -1,99 +1,68 @@
 name: Release desktop app
 
-# 推送 app-v* 標籤（例如 app-v0.2.0，要和 tauri.conf.json 的版本一致）或手動執行時，建置 exe 並建立「草稿」Release。
-# 草稿要由維護者檢查後手動發佈，不會自動公開。
+# 推送 app-v* 標籤（例如 app-v0.3.0，要和 tauri.conf.json 的版本一致）時，打包三個平台、檢查打包後的檔案，再建立「草稿」Release。
+# 草稿要由維護者檢查後手動發佈，不會自動公開。只想試打包、不建立 Release 時，手動執行 package-app.yml。
+#
+# 發佈前要先升版本號（各處一致，由 tests/unix/test_version.py 檢查）並寫好 docs/releases/<版本>.md。
+# 程式把內嵌的腳本解壓到以版本命名的資料夾；同一個版本如果移除過內嵌檔案，執行過舊檔的電腦會把它當成多餘項目而拒絕執行，
+# 所以內容有變就一定要換版本號，不能重新發佈同一個版本。
 on:
   push:
     tags: ['app-v*']
-  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
+  # 放在打包之前，不符時不用等打包完才失敗
+  check:
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      # 由標籤觸發時，標籤必須是 app-v<tauri.conf.json 的版本>，避免 Release 名稱和檔名的版本對不上。
-      # 放在建置之前，不符時不用等建置完才失敗；workflow_dispatch 從分支執行時不檢查（也不會建立 Release）
-      - name: 檢查標籤與版本一致
-        if: github.ref_type == 'tag'
-        shell: pwsh
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 檢查標籤、各處版本與發布說明
         run: |
-          $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ($env:GITHUB_REF_NAME -ne "app-v$version") { throw "標籤 $($env:GITHUB_REF_NAME) 和 tauri.conf.json 的版本 $version 不一致（應為 app-v$version）" }
-          "標籤 $($env:GITHUB_REF_NAME) 和版本 $version 一致"
-
-      - uses: pnpm/action-setup@v4
+          version=$(jq -r .version app/src-tauri/tauri.conf.json)
+          [ "$GITHUB_REF_NAME" = "app-v$version" ] || { echo "標籤 $GITHUB_REF_NAME 和版本 $version 不一致（應為 app-v$version）"; exit 1; }
+          python3 -m unittest discover -s tests/unix -t tests/unix -p test_version.py -v
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          version: 10
-      - uses: actions/setup-node@v4
+          name: release-notes
+          path: docs/releases/*.md
+
+  package:
+    needs: check
+    uses: ./.github/workflows/package-app.yml
+
+  draft:
+    needs: package
+    runs-on: ubuntu-latest
+    # 只有這個工作可以寫入，而且它不執行專案裡的任何程式碼
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/pnpm-lock.yaml
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+          pattern: pc-cleanup-*
+          path: files
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          workspaces: app/src-tauri
-
-      - name: 安裝相依套件
-        working-directory: app
-        run: pnpm install --frozen-lockfile
-
-      - name: 測試
-        working-directory: app/src-tauri
-        run: cargo test --locked
-
-      # tauri build 會建置 Cargo.toml 的所有執行檔：桌面版 pc-cleanup.exe 與主控台版 pc-cleanup-cli.exe
-      # （給不支援 MCP 的 agent 使用；shell 會等它結束並取得結束代碼），NSIS 安裝檔也會一起安裝 CLI。
-      # 不要再另外 cargo build CLI：參數與 features 不同會重新編譯、覆蓋成另一個雜湊不同的檔案。
-      - name: 建置 exe、主控台版 CLI 與安裝檔
-        working-directory: app
-        run: pnpm tauri build
-
-      # 程式碼簽章（SignPath Foundation 免費開源簽章）：申請通過後在這裡加上簽章步驟，
-      # 設定方式見 app/README.md 的「程式碼簽章」。目前發佈的是未簽章版本。
-
-      - name: 整理發佈檔案並計算 SHA256
-        id: files
-        shell: pwsh
-        run: |
-          $version = (Get-Content app/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          $rel = 'app/src-tauri/target/release'
-          # 三個檔案都取自上一步 tauri build 的產出；CLI 就是安裝檔裡的同一個檔案，只改名
-          $cli = Join-Path $rel 'pc-cleanup-cli.exe'
-          if (-not (Test-Path -LiteralPath $cli)) { throw "tauri build 沒有產出 $cli" }
-          $setup = @(Get-ChildItem "$rel/bundle/nsis/*.exe")
-          if ($setup.Count -ne 1) { throw "預期 1 個 NSIS 安裝檔，實際有 $($setup.Count) 個：$($setup.Name -join ', ')" }
-          $out = New-Item -ItemType Directory -Force dist-release
-          Copy-Item (Join-Path $rel 'pc-cleanup.exe') (Join-Path $out "windows-pc-cleanup-$version-portable-x64.exe")
-          Copy-Item $cli (Join-Path $out "windows-pc-cleanup-$version-cli-x64.exe")
-          Copy-Item $setup[0].FullName (Join-Path $out "windows-pc-cleanup-$version-setup-x64.exe")
-          Get-ChildItem $out -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_ -Algorithm SHA256).Hash.ToLower(), $_.Name } | Set-Content (Join-Path $out SHA256SUMS.txt) -Encoding ascii
-          Get-Content (Join-Path $out SHA256SUMS.txt)
-          "version=$version" >> $env:GITHUB_OUTPUT
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: windows-pc-cleanup-${{ steps.files.outputs.version }}
-          path: dist-release/*
-
-      - name: 建立草稿 Release
-        if: startsWith(github.ref, 'refs/tags/app-v')
-        shell: pwsh
+          name: release-notes
+          path: notes
+      - name: 計算 SHA256 並建立草稿 Release
+        working-directory: files
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          $notes = @"
-          Windows PC Cleanup desktop app ${{ steps.files.outputs.version }}
-
-          - portable：單一 exe，免安裝（需要 WebView2，Windows 11 已內建）
-          - setup：安裝到目前使用者，不需要系統管理員權限
-          - cli：主控台版命令列工具（pc-cleanup-cli.exe，和安裝檔裝進安裝資料夾的是同一個檔案），給不支援 MCP 的 AI agent 或腳本使用；說明見 docs/agent-integration.zh-TW.md
-          - 請用 SHA256SUMS.txt 核對下載的檔案：Get-FileHash <檔名> -Algorithm SHA256
-          - 這個版本尚未做程式碼簽章，第一次執行時 Windows SmartScreen 可能會警告「未知的發行者」
-          "@
-          gh release create "${{ github.ref_name }}" dist-release/* --draft --title "Desktop app ${{ steps.files.outputs.version }}" --notes $notes
+          version=${GITHUB_REF_NAME#app-v}
+          for f in windows-x64-setup.exe windows-x64-portable.exe windows-x64-cli.exe linux-x64.AppImage linux-x64.deb macos-universal.dmg; do
+            [ -f "pc-cleanup-$version-$f" ] || { echo "缺少 $f"; exit 1; }
+          done
+          [ "$(ls | wc -l)" -eq 6 ]
+          sha256sum pc-cleanup-* > ../SHA256SUMS.txt
+          mv ../SHA256SUMS.txt .
+          cat SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" ./* --draft --verify-tag --title "PC Cleanup $version" --notes-file "../notes/$version.md"

@@ -47,6 +47,8 @@ export function Settings({ settings, presets, onSaved, onKeyChanged }: Props) {
   const [loadingModels, setLoadingModels] = useState(false);
   const [keyInput, setKeyInput] = useState("");
   const [draftHasKey, setDraftHasKey] = useState<boolean | null>(null);
+  /** 金鑰儲存區讀不到（例如鑰匙圈鎖住）：不能顯示成「未設定」 */
+  const [keyUnreadable, setKeyUnreadable] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [mcp, setMcp] = useState<string>("");
   const [mcpError, setMcpError] = useState<string | null>(null);
@@ -65,17 +67,23 @@ export function Settings({ settings, presets, onSaved, onKeyChanged }: Props) {
   }, []);
 
   const provider = draft?.provider;
+  const preset = draft ? presets.find((p) => p.id === draft.provider) : undefined;
+  const showKey = !!preset && (preset.needsKey || preset.id === "custom");
   useEffect(() => {
-    if (!provider) return;
+    // 地端模型不需要 key，不去讀金鑰儲存區（沒有 Secret Service 的 Linux 會出現無關的錯誤）
+    if (!provider || !showKey) return;
     setDraftHasKey(null);
+    setKeyUnreadable(false);
     setConfirmDelete(false);
     api
       .hasApiKey(provider)
       .then(setDraftHasKey)
-      .catch((e) => setError(errorText(e)));
-  }, [provider]);
+      .catch((e) => {
+        setKeyUnreadable(true);
+        setError(errorText(e));
+      });
+  }, [provider, showKey]);
 
-  const preset = draft ? presets.find((p) => p.id === draft.provider) : undefined;
   const dirty =
     !!draft &&
     !!settings &&
@@ -84,7 +92,6 @@ export function Settings({ settings, presets, onSaved, onKeyChanged }: Props) {
       draft.baseUrl !== settings.baseUrl ||
       draft.redact !== settings.redact);
   const showBaseUrl = !!preset && (preset.local || preset.id === "custom");
-  const showKey = !!preset && (preset.needsKey || preset.id === "custom");
 
   async function changeLang(l: Lang) {
     setLang(l);
@@ -149,6 +156,7 @@ export function Settings({ settings, presets, onSaved, onKeyChanged }: Props) {
       await api.setApiKey(draft.provider, keyInput.trim());
       setKeyInput("");
       setDraftHasKey(await api.hasApiKey(draft.provider));
+      setKeyUnreadable(false);
       onKeyChanged(draft.provider);
     } catch (e) {
       setKeyInput("");
@@ -325,7 +333,9 @@ export function Settings({ settings, presets, onSaved, onKeyChanged }: Props) {
           <h2>{t("settings.apiKey")}</h2>
           <p className="small">
             {t("settings.keyStatusFor", { provider: preset.label })}{" "}
-            {draftHasKey === null ? (
+            {keyUnreadable ? (
+              <span className="pill pill-pending">{t("settings.keyUnreadable")}</span>
+            ) : draftHasKey === null ? (
               <span className="muted">…</span>
             ) : draftHasKey ? (
               <span className="pill pill-ok">{t("settings.keySet")}</span>

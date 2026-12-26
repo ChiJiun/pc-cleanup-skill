@@ -19,6 +19,21 @@ fn temp_sessions() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("pcc-agent-test-{}", std::process::id()))
 }
 
+/// 要啟動的執行檔。Linux／macOS 會把腳本解壓到家目錄、設定檔也在家目錄，所以用假的家目錄（在編譯輸出資料夾裡）；
+/// Windows 的位置不由環境變數決定，維持原樣
+fn program(exe: &str) -> Command {
+    let mut c = Command::new(exe);
+    if cfg!(unix) {
+        let home = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("agent-home");
+        std::fs::create_dir_all(&home).unwrap();
+        c.env("HOME", home);
+        for k in ["XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"] {
+            c.env_remove(k);
+        }
+    }
+    c
+}
+
 struct Mcp {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -31,7 +46,7 @@ impl Mcp {
     }
 
     fn start_in(sessions: &std::path::Path) -> Self {
-        let mut child = Command::new(EXE)
+        let mut child = program(EXE)
             .args(["--mcp", "--lang", "en"])
             .env("PCC_SESSIONS_ROOT", sessions)
             .stdin(Stdio::piped())
@@ -121,7 +136,7 @@ fn mcp_handshake_tools_list_and_errors() {
     let res = &r["result"];
     assert_eq!(res["protocolVersion"], "2025-06-18");
     assert!(res["capabilities"]["tools"].is_object());
-    assert_eq!(res["serverInfo"]["name"], "windows-pc-cleanup");
+    assert_eq!(res["serverInfo"]["name"], "pc-cleanup");
     m.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
 
     let r = m.request(3, "tools/list", json!({}));
@@ -158,12 +173,12 @@ fn mcp_negotiates_unsupported_protocol_version() {
 
 /// 主控台版 pc-cleanup-cli.exe（不需要 --cli）
 fn cli(args: &[&str]) -> (Value, i32) {
-    run_json(Command::new(CLI_EXE).args(args))
+    run_json(program(CLI_EXE).args(args))
 }
 
 /// 桌面版 pc-cleanup.exe --cli
 fn gui_cli(args: &[&str]) -> (Value, i32) {
-    run_json(Command::new(EXE).arg("--cli").args(args))
+    run_json(program(EXE).arg("--cli").args(args))
 }
 
 fn run_json(cmd: &mut Command) -> (Value, i32) {
@@ -206,13 +221,29 @@ fn both_cli_entry_points_agree_and_misplaced_cli_flag_is_an_error() {
     assert_eq!((code_a, code_b), (0, 0));
     assert_eq!(a["tools"], b["tools"]);
     // pc-cleanup-cli.exe 也接受開頭多一個 --cli
-    let (_, code) = run_json(Command::new(CLI_EXE).args(["--cli", "list-tools"]).stdin(Stdio::null()));
+    let (_, code) = run_json(program(CLI_EXE).args(["--cli", "list-tools"]).stdin(Stdio::null()));
     assert_eq!(code, 0);
     // --cli 不是第一個參數：不能開啟桌面版，要回參數錯誤
-    let out = Command::new(EXE).args(["--lang", "en", "--cli", "list-tools"]).stdin(Stdio::null()).output().unwrap();
+    let out = program(EXE).args(["--lang", "en", "--cli", "list-tools"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(out.status.code(), Some(2));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["ok"], false);
+}
+
+/// 兩個執行檔都印得出版本；mcp-config 印出的項目一律指向能當 MCP server 的主程式
+#[test]
+fn version_and_mcp_config_are_printed_without_running_anything() {
+    for exe in [EXE, CLI_EXE] {
+        let out = program(exe).arg("--version").stdin(Stdio::null()).output().unwrap();
+        assert_eq!((out.status.code(), String::from_utf8(out.stdout).unwrap().trim()), (Some(0), concat!("pc-cleanup ", env!("CARGO_PKG_VERSION"))));
+    }
+    for (v, code) in [cli(&["mcp-config"]), gui_cli(&["mcp-config"])] {
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        let entry = &v["config"]["mcpServers"]["pc-cleanup"];
+        assert_eq!(entry["args"], json!(["--mcp"]), "{v}");
+        let same = |a: &std::path::Path, b: &std::path::Path| std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap();
+        assert!(same(std::path::Path::new(entry["command"].as_str().unwrap()), std::path::Path::new(EXE)), "{v}");
+    }
 }
 
 /// pc-cleanup-cli.exe 必須是主控台程式（PE subsystem = 3），shell 才會等它結束並取得結束代碼
@@ -455,7 +486,7 @@ fn tools_that_need_session_content_do_not_create_a_session() {
     assert!(!sessions.exists(), "sessions folder was created");
 
     // 命令列也一樣；沒有工作階段，所以輸出的 sessionDir 是 null
-    let out = Command::new(CLI_EXE).args(["clear_folder", "--arg", r"path=C:\PROGRA~1", "--lang", "en"]).env("PCC_SESSIONS_ROOT", &sessions).stdin(Stdio::null()).output().unwrap();
+    let out = program(CLI_EXE).args(["clear_folder", "--arg", r"path=C:\PROGRA~1", "--lang", "en"]).env("PCC_SESSIONS_ROOT", &sessions).stdin(Stdio::null()).output().unwrap();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(out.status.code(), Some(1), "{v}");
     assert!(v["error"].as_str().unwrap().contains("Run scan_cleanup_targets first"), "{v}");

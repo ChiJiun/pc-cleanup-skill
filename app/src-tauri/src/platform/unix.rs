@@ -1,14 +1,18 @@
 //! Linux 與 macOS 的平台差異。
 
+use super::KeyAction;
 use regex::Regex;
 use std::borrow::Cow;
 use std::ffi::CStr;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+#[path = "appimage.rs"]
+mod appimage;
 
 pub const PLATFORM: &str = if cfg!(target_os = "macos") { "macos" } else { "linux" };
 pub const APP_NAME: &str = "PC Cleanup";
@@ -148,20 +152,23 @@ pub fn wait_timeout(child: &mut Child, limit: Duration) -> std::io::Result<Optio
     }
 }
 
-/// 金鑰存取失敗的說明：要讓使用者知道沒有存、也不會改存成檔案
-pub fn key_error(e: &keyring::Error, zh: bool) -> String {
-    let what = if cfg!(target_os = "macos") {
-        if zh {
-            "無法使用 macOS 鑰匙圈，API key 沒有儲存（本程式不會改存成檔案）。請確認登入鑰匙圈已解鎖，並允許本程式存取。"
-        } else {
-            "The macOS keychain could not be used, so the API key was not saved (this app never saves it to a file instead). Make sure the login keychain is unlocked and allow this app to use it."
-        }
-    } else if zh {
-        "無法使用 Secret Service，API key 沒有儲存（本程式不會改存成檔案）。請安裝並解鎖 GNOME Keyring、KDE 錢包或其他支援 Secret Service 的程式。"
-    } else {
-        "Secret Service could not be used, so the API key was not saved (this app never saves it to a file instead). Install and unlock GNOME Keyring, KDE Wallet or another Secret Service provider."
+/// 金鑰存取失敗的說明：要讓使用者知道沒有存、也不會改存成檔案；讀不到時不能說成沒有設定
+pub fn key_error(e: &keyring::Error, action: KeyAction, zh: bool) -> String {
+    let mac = cfg!(target_os = "macos");
+    let result = match (action, zh) {
+        (KeyAction::Save, true) => "API key 沒有儲存（本程式不會改存成檔案）",
+        (KeyAction::Save, false) => "so the API key was not saved (this app never saves it to a file instead)",
+        (KeyAction::Read, true) => "不知道有沒有存過 API key",
+        (KeyAction::Read, false) => "so it is unknown whether an API key is saved",
+        (KeyAction::Delete, true) => "API key 沒有刪除",
+        (KeyAction::Delete, false) => "so the API key was not deleted",
     };
-    if zh { format!("{what}\n詳細原因：{e}") } else { format!("{what}\nDetails: {e}") }
+    match (mac, zh) {
+        (true, true) => format!("無法使用 macOS 鑰匙圈，{result}。請確認登入鑰匙圈已解鎖，並允許本程式存取。\n詳細原因：{e}"),
+        (true, false) => format!("The macOS keychain could not be used, {result}. Make sure the login keychain is unlocked and allow this app to use it.\nDetails: {e}"),
+        (false, true) => format!("無法使用 Secret Service，{result}。請安裝並解鎖 GNOME Keyring、KDE 錢包或其他支援 Secret Service 的程式。\n詳細原因：{e}"),
+        (false, false) => format!("Secret Service could not be used, {result}. Install and unlock GNOME Keyring, KDE Wallet or another Secret Service provider.\nDetails: {e}"),
+    }
 }
 
 /// 命令列的 --json-file：必須是一般檔案（裝置與具名管線可能永遠讀不完）
@@ -172,7 +179,8 @@ pub fn json_file_ok(f: &Path) -> bool {
 pub const JSON_FILE_RULE: &str = "--json-file must be an existing regular file";
 
 /// Claude Desktop 設定檔位置。macOS：~/Library/Application Support/Claude；Linux（Ubuntu、Debian 的官方測試版）：~/.config/Claude。
-/// 來源：https://modelcontextprotocol.io/docs/develop/connect-local-servers 、https://code.claude.com/docs/en/desktop-linux
+/// 兩個路徑都寫在 https://modelcontextprotocol.io/docs/develop/connect-local-servers ；
+/// Linux 版支援的發行版見 https://code.claude.com/docs/en/desktop-linux （那一頁沒有寫設定檔位置）
 pub fn claude_config_path(config_file: &str) -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Claude")).filter(|d| d.is_dir()).map(|d| d.join(config_file))
 }
@@ -201,26 +209,91 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     f.sync_all()
 }
 
-/// 目前執行檔的位置能不能寫進其他程式的設定檔：有些位置在程式結束後就不存在，寫進去之後 Claude Desktop 會找不到
-pub fn check_exe_location(exe: &Path, zh: bool) -> Result<(), String> {
-    let s = exe.to_string_lossy();
-    if s.contains("/AppTranslocation/") {
+/// 要寫進其他程式設定檔的執行檔位置。有些打包方式的執行位置是暫時的，程式結束後就不存在：
+/// AppImage 改用使用者的 AppImage 檔案；macOS 的隔離位置與磁碟映像（.dmg）裡不能用，請使用者先移到「應用程式」
+pub fn lasting_exe(exe: &Path, zh: bool) -> Result<PathBuf, String> {
+    if exe.to_string_lossy().contains("/AppTranslocation/") || on_disk_image(exe) {
         return Err(if zh {
-            "macOS 正在從暫時的位置執行這個程式。請先把它移到「應用程式」資料夾，重新開啟後再連結。"
+            "這個程式正從磁碟映像（.dmg）或 macOS 的暫時位置執行，之後這個位置就不存在了。請先把 PC Cleanup 移到「應用程式」資料夾，從那裡重新開啟後再連結。"
         } else {
-            "macOS is running this app from a temporary location. Move it to the Applications folder, open it again and then connect."
+            "This app is running from a disk image (.dmg) or a temporary macOS location that will not exist later. Move PC Cleanup to the Applications folder, open it from there and then connect."
         }
         .into());
     }
-    if s.contains("/.mount_") {
-        return Err(if zh {
-            "這個程式正從 AppImage 的暫時掛載點執行，結束後路徑就不存在，不能寫進設定檔。請改用安裝套件，或自己在設定檔填入 AppImage 檔案的路徑。"
+    let Some(root) = appimage::root_of(exe) else { return Ok(exe.to_path_buf()) };
+    let mounted = root.file_name().is_some_and(|n| n.to_string_lossy().starts_with(".mount_"));
+    let claimed = std::env::var_os("APPIMAGE").filter(|_| mounted);
+    appimage::file(claimed.as_deref(), euid(), Path::new("/proc")).ok_or_else(|| {
+        if zh {
+            "這個程式正從 AppImage 執行，但無法確定是哪一個 AppImage 檔案（檔案必須是自己或 root 擁有、別人不能改，而且正以一般方式掛載執行）。為了不寫進錯的路徑，沒有修改設定。請在設定檔自己填入 AppImage 檔案的完整路徑，或改用 .deb 套件。"
         } else {
-            "This program is running from an AppImage's temporary mount, which disappears when it exits, so the path cannot be saved. Install the package instead, or enter the path of the AppImage file in the settings file yourself."
+            "This program is running from an AppImage, but it could not be determined which AppImage file that is (the file must be owned by you or root, not writable by others, and running mounted in the usual way). To avoid saving a wrong path, no settings were changed. Enter the full path of the AppImage file in the settings file yourself, or use the .deb package."
         }
-        .into());
+        .to_string()
+    })
+}
+
+/// 執行檔是不是在唯讀的磁碟映像上。隔離執行（App Translocation）的位置也是唯讀掛載；安裝在一般資料夾或外接磁碟時可以寫入
+#[cfg(target_os = "macos")]
+fn on_disk_image(exe: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(p) = std::ffi::CString::new(exe.as_os_str().as_bytes()) else { return true };
+    // SAFETY：st 是全為 0 的合法初始值，由系統呼叫填入；失敗時不使用
+    unsafe {
+        let mut st: libc::statfs = std::mem::zeroed();
+        libc::statfs(p.as_ptr(), &mut st) != 0 || st.f_flags & libc::MNT_RDONLY as u32 != 0
     }
-    Ok(())
+}
+#[cfg(target_os = "linux")]
+fn on_disk_image(_exe: &Path) -> bool {
+    false
+}
+
+/// 命令列模式：AppImage 會改目前資料夾，換回使用者執行時的那個
+pub fn restore_current_dir() {
+    appimage::restore_current_dir();
+}
+
+/// 從 AppImage 啟動系統上的程式時，拿掉指向 AppImage 的環境變數；其他情況不改
+pub fn outside_appimage(cmd: &mut Command) {
+    if let Some(root) = appimage::root() {
+        appimage::without_mount(cmd, &root);
+    }
+}
+
+/// 確認視窗行程另外需要的環境變數（只有從 AppImage 執行時才有）
+pub fn dialog_env() -> Vec<(&'static str, std::ffi::OsString)> {
+    appimage::root().map(|r| appimage::gtk_env(&r)).unwrap_or_default()
+}
+
+/// 用系統預設的程式開啟網址或檔案
+pub fn open_external(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if appimage::root().is_some() {
+        return open_from_appimage(target);
+    }
+    tauri_plugin_opener::open_url(target, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// tauri-plugin-opener 不會清掉 AppImage 的環境變數，瀏覽器會載入 AppImage 裡的舊函式庫而開不起來。
+/// 用同一個套件（open）準備好的命令，清掉變數後依序嘗試
+#[cfg(target_os = "linux")]
+fn open_from_appimage(target: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    for mut cmd in open::commands(target) {
+        outside_appimage(&mut cmd);
+        let Ok(mut child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
+        match wait_timeout(&mut child, Duration::from_secs(3)) {
+            Ok(Some(st)) if !st.success() => continue,
+            Ok(Some(_)) => return Ok(()),
+            // 有的啟動程式會等到瀏覽器關閉；留一個執行緒收掉它，不要變成殭屍行程
+            _ => {
+                std::thread::spawn(move || child.wait());
+                return Ok(());
+            }
+        }
+    }
+    Err("no program could open it".into())
 }
 
 #[cfg(test)]
@@ -250,10 +323,16 @@ mod tests {
 
     #[test]
     fn temporary_locations_are_not_written_to_other_apps_settings() {
-        for bad in ["/private/var/folders/x/y/AppTranslocation/ABC/d/PC Cleanup.app/Contents/MacOS/pc-cleanup", "/tmp/.mount_pcXYZ/usr/bin/pc-cleanup"] {
-            assert!(check_exe_location(Path::new(bad), true).is_err(), "{bad}");
+        for bad in [
+            "/private/var/folders/x/y/AppTranslocation/ABC/d/PC Cleanup.app/Contents/MacOS/pc-cleanup",
+            // 沒有 APPIMAGE，或 APPIMAGE 沒有通過檢查：不寫
+            "/tmp/.mount_pcXYZ/usr/bin/pc-cleanup",
+            "/tmp/appimage_extracted_ab/usr/bin/pc-cleanup",
+        ] {
+            assert!(lasting_exe(Path::new(bad), true).is_err(), "{bad}");
         }
-        assert!(check_exe_location(Path::new("/usr/bin/pc-cleanup"), true).is_ok());
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(lasting_exe(&exe, true), Ok(exe));
     }
 
     #[test]

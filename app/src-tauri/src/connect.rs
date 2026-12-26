@@ -435,7 +435,10 @@ pub async fn exchange_code(p: &PendingLogin, code: &str, zh: bool) -> Result<Str
 
 // ---- Claude Desktop ----
 
-pub const SERVER_NAME: &str = "windows-pc-cleanup";
+/// 在 MCP 用戶端設定檔裡的名稱
+pub const SERVER_NAME: &str = "pc-cleanup";
+/// 0.2.0 以前的名稱。確定是本程式寫的才會改名或移除
+const LEGACY_SERVER_NAME: &str = "windows-pc-cleanup";
 const CONFIG_FILE: &str = "claude_desktop_config.json";
 
 #[derive(Serialize)]
@@ -448,6 +451,8 @@ pub struct ClaudeDesktopStatus {
     pub connected: bool,
     /// 已有的項目指向目前這個 exe（exe 被移動或換版本後會變成 false）
     pub points_to_this_exe: bool,
+    /// 還有舊名稱（windows-pc-cleanup）的項目，重新連結時會改成新名稱
+    pub legacy_name: bool,
     /// 設定檔存在但不是合法 JSON（這時不會修改它）
     pub invalid_json: bool,
 }
@@ -491,51 +496,114 @@ fn read_config(path: &Path) -> Result<Option<Map<String, Value>>, ()> {
     }
 }
 
-fn this_exe() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|e| e.to_string())
+/// 目前執行的是不是主控台版 pc-cleanup-cli（它不能當 MCP server）
+static STANDALONE_CLI: AtomicBool = AtomicBool::new(false);
+
+pub fn set_standalone_cli() {
+    STANDALONE_CLI.store(true, Ordering::Relaxed);
+}
+
+/// 要寫進 MCP 用戶端設定的執行檔
+fn server_exe(zh: bool) -> Result<PathBuf, String> {
+    let current = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = platform::lasting_exe(&current, zh)?;
+    // AppImage 的 lasting_exe 是整個 AppImage，本來就會啟動主程式
+    if STANDALONE_CLI.load(Ordering::Relaxed) && exe == current { sibling_app(&current, zh) } else { Ok(exe) }
+}
+
+/// 和主控台版放在同一個資料夾的主程式（安裝檔、deb、.app 都是這樣放）
+fn sibling_app(cli: &Path, zh: bool) -> Result<PathBuf, String> {
+    // 主控台版可能是從別處連結過來的（例如 /usr/local/bin）；Windows 的 canonicalize 會加上 \\?\ 前綴，所以不用
+    let cli = if cfg!(unix) { std::fs::canonicalize(cli).unwrap_or_else(|_| cli.to_path_buf()) } else { cli.to_path_buf() };
+    let app = cli.with_file_name(format!("pc-cleanup{}", std::env::consts::EXE_SUFFIX));
+    if app.is_file() {
+        return Ok(app);
+    }
+    Err(msg(
+        zh,
+        &format!("主控台版不能當 MCP server，旁邊也找不到主程式：{}", app.display()),
+        &format!("The console version cannot act as an MCP server, and the main program was not found next to it: {}", app.display()),
+    ))
 }
 
 pub fn server_entry(exe: &Path) -> Value {
     json!({ "command": exe.to_string_lossy(), "args": ["--mcp"] })
 }
 
-pub fn claude_status() -> ClaudeDesktopStatus {
-    let Some(path) = claude_config_path() else {
-        return ClaudeDesktopStatus { found: false, config_path: String::new(), connected: false, points_to_this_exe: false, invalid_json: false };
-    };
-    let exe = this_exe().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let (connected, points, invalid) = match read_config(&path) {
-        Err(()) => (false, false, true),
-        Ok(None) => (false, false, false),
-        Ok(Some(m)) => match m.get("mcpServers").and_then(|s| s.get(SERVER_NAME)) {
-            Some(entry) => (true, entry.get("command").and_then(|c| c.as_str()).is_some_and(|c| c.to_lowercase() == exe), false),
-            None => (false, false, false),
-        },
-    };
-    ClaudeDesktopStatus { found: true, config_path: path.to_string_lossy().into(), connected, points_to_this_exe: points, invalid_json: invalid }
+/// 可以貼進 MCP 用戶端設定檔的內容
+pub fn mcp_config(zh: bool) -> Result<Value, String> {
+    Ok(json!({ "mcpServers": { SERVER_NAME: server_entry(&server_exe(zh)?) } }))
 }
 
-/// 回傳新的設定內容；add = false 時移除本程式的項目。其他設定一律保留。
-pub(crate) fn updated_config(mut cfg: Map<String, Value>, entry: Option<Value>) -> Map<String, Value> {
+/// 設定檔裡的項目是不是本程式寫的：第一個參數是 --mcp，而且執行檔就是目前這一個，或檔名是本程式的
+/// （安裝版 pc-cleanup，或發布檔 [windows-]pc-cleanup-<版本>-…）。不能確定就當成別人的，不更動
+fn is_ours(entry: &Value, exe: Option<&Path>) -> bool {
+    let Some(command) = entry.get("command").and_then(Value::as_str) else { return false };
+    if entry.get("args").and_then(|a| a.get(0)).and_then(Value::as_str) != Some("--mcp") {
+        return false;
+    }
+    if exe.is_some_and(|e| e.to_string_lossy() == command) {
+        return true;
+    }
+    let file = command.rsplit(['/', '\\']).next().unwrap_or_default().to_lowercase();
+    let stem = file.strip_suffix(".exe").or_else(|| file.strip_suffix(".appimage")).unwrap_or(&file);
+    let version = stem.strip_prefix("windows-").unwrap_or(stem).strip_prefix("pc-cleanup-");
+    stem == "pc-cleanup" || version.is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// 設定檔裡名稱是 name、而且是本程式寫的項目
+fn our_entry<'a>(cfg: &'a Map<String, Value>, name: &str, exe: Option<&Path>) -> Option<&'a Value> {
+    cfg.get("mcpServers")?.get(name).filter(|e| is_ours(e, exe))
+}
+
+pub fn claude_status() -> ClaudeDesktopStatus {
+    let Some(path) = claude_config_path() else {
+        return ClaudeDesktopStatus { found: false, config_path: String::new(), connected: false, points_to_this_exe: false, legacy_name: false, invalid_json: false };
+    };
+    let exe = server_exe(true).ok();
+    let (cfg, invalid) = match read_config(&path) {
+        Err(()) => (Map::new(), true),
+        Ok(m) => (m.unwrap_or_default(), false),
+    };
+    let legacy = our_entry(&cfg, LEGACY_SERVER_NAME, exe.as_deref());
+    let entry = our_entry(&cfg, SERVER_NAME, exe.as_deref()).or(legacy);
+    let points = entry.zip(exe.as_deref()).is_some_and(|(e, exe)| e["command"].as_str().is_some_and(|c| c.to_lowercase() == exe.to_string_lossy().to_lowercase()));
+    ClaudeDesktopStatus { found: true, config_path: path.to_string_lossy().into(), connected: entry.is_some(), points_to_this_exe: points, legacy_name: legacy.is_some(), invalid_json: invalid }
+}
+
+/// 回傳新的設定內容；add = false 時移除本程式的項目（新舊名稱都算）。其他設定、順序與別人的同名項目一律保留。
+/// 加入時若已經有本程式的項目，就在原位置改成新名稱、更新執行檔路徑，使用者自己加的欄位（例如 env）留著，不會變成兩份。
+/// 呼叫前要先確認新名稱沒有被別人的項目用掉（見 claude_set）
+pub(crate) fn updated_config(mut cfg: Map<String, Value>, exe: &Path, add: bool) -> Map<String, Value> {
+    let entry = add.then(|| {
+        let kept = our_entry(&cfg, SERVER_NAME, Some(exe)).or_else(|| our_entry(&cfg, LEGACY_SERVER_NAME, Some(exe)));
+        let mut e = kept.cloned().unwrap_or_else(|| server_entry(exe));
+        e["command"] = json!(exe.to_string_lossy());
+        e
+    });
     let servers = cfg.entry("mcpServers").or_insert_with(|| Value::Object(Map::new()));
-    if !servers.is_object() {
-        *servers = Value::Object(Map::new());
-    }
-    let m = servers.as_object_mut().expect("object");
-    match entry {
-        Some(e) => {
-            m.insert(SERVER_NAME.into(), e);
+    let old = std::mem::take(servers);
+    let mut new = Map::new();
+    if let Value::Object(old) = old {
+        for (name, value) in old {
+            if (name == SERVER_NAME || name == LEGACY_SERVER_NAME) && is_ours(&value, Some(exe)) {
+                if let Some(e) = &entry {
+                    new.insert(SERVER_NAME.into(), e.clone());
+                }
+            } else {
+                new.insert(name, value);
+            }
         }
-        None => {
-            // preserve_order 下 remove 等於 swap_remove，會打亂其他項目的順序，所以用 shift_remove
-            m.shift_remove(SERVER_NAME);
-        }
     }
+    if let Some(e) = entry {
+        new.entry(SERVER_NAME).or_insert(e);
+    }
+    *servers = Value::Object(new);
     cfg
 }
 
+/// target 是實際要改寫的檔案（連結已經解析過，見 claude_set）
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let path = &platform::config_write_target(path).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.pcc-tmp");
     platform::write_private(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -554,25 +622,46 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
             &format!("Claude Desktop's settings file could not be read or is not valid JSON; it was left untouched to avoid breaking it: {}", path.display()),
         )
     };
+    // 設定檔是連結時（例如用 dotfiles 管理），改寫的是連結指到的檔案：讓使用者看到，之後也只寫那一個
+    let target = platform::config_write_target(&path).map_err(|_| unreadable())?;
     // 保留確認前讀到的原始內容，按確定後要比對，避免確認視窗開著時檔案被改、卻用舊內容蓋回去
     let snapshot = read_raw(&path).map_err(|_| unreadable())?;
     let existing = match &snapshot {
         None => None,
         Some(b) => Some(parse_config(b).map_err(|_| unreadable())?),
     };
-    if !add && existing.as_ref().and_then(|m| m.get("mcpServers")).and_then(|s| s.get(SERVER_NAME)).is_none() {
+    // 移除時不需要知道要寫入的路徑：從暫時的位置執行也可以移除
+    let exe = if add { server_exe(zh)? } else { server_exe(zh).or_else(|_| std::env::current_exe().map_err(|e| e.to_string()))? };
+    let current = existing.clone().unwrap_or_default();
+    let ours: Vec<&str> = [SERVER_NAME, LEGACY_SERVER_NAME].into_iter().filter(|n| our_entry(&current, n, Some(&exe)).is_some()).collect();
+    let taken = |name: &str| !ours.contains(&name) && current.get("mcpServers").and_then(|s| s.get(name)).is_some();
+    if !add && ours.is_empty() {
         return Ok(true);
     }
-    let exe = this_exe()?;
-    if add {
-        platform::check_exe_location(&exe, zh)?;
+    if add && taken(SERVER_NAME) {
+        return Err(msg(
+            zh,
+            &format!("設定檔裡已經有名為「{SERVER_NAME}」的項目，但看起來不是這個程式寫的，所以沒有做任何修改。請先確認它的用途，改名或移除後再試：{}", path.display()),
+            &format!("The settings file already has an entry named \"{SERVER_NAME}\" that does not look like it was written by this program, so nothing was changed. Check what it is for, rename or remove it, then try again: {}", path.display()),
+        ));
     }
     let backup = backup_path(&path, 0);
     let mut details = vec![msg(zh, &format!("設定檔：{}", path.display()), &format!("Settings file: {}", path.display()))];
+    if target != path {
+        details.push(target_detail(&target, zh));
+    }
     if add {
         details.push(msg(zh, &format!("加入項目「{SERVER_NAME}」：{} --mcp", exe.display()), &format!("Add entry \"{SERVER_NAME}\": {} --mcp", exe.display())));
+        if ours.contains(&LEGACY_SERVER_NAME) {
+            details.push(msg(zh, &format!("取代舊名稱的項目「{LEGACY_SERVER_NAME}」"), &format!("Replaces the entry under the old name \"{LEGACY_SERVER_NAME}\"")));
+        }
     } else {
-        details.push(msg(zh, &format!("移除項目「{SERVER_NAME}」"), &format!("Remove entry \"{SERVER_NAME}\"")));
+        for name in &ours {
+            details.push(msg(zh, &format!("移除項目「{name}」"), &format!("Remove entry \"{name}\"")));
+        }
+    }
+    if taken(LEGACY_SERVER_NAME) {
+        details.push(msg(zh, &format!("不會更動項目「{LEGACY_SERVER_NAME}」：無法確定是這個程式寫的"), &format!("The entry \"{LEGACY_SERVER_NAME}\" is left alone: it could not be confirmed to be from this program")));
     }
     if existing.is_some() {
         details.push(msg(zh, &format!("原檔先備份為：{}", backup.display()), &format!("The original is backed up first as: {}", backup.display())));
@@ -592,9 +681,13 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
         Decision::Cancelled => return Ok(false),
         Decision::NotConfirmed(why) => return Err(why),
     }
-    let cfg = updated_config(existing.unwrap_or_default(), add.then(|| server_entry(&exe)));
-    apply_confirmed(&path, &snapshot, &backup, &cfg, zh)?;
+    let cfg = updated_config(current, &exe, add);
+    apply_confirmed(&path, &target, &snapshot, &backup, &cfg, zh)?;
     Ok(true)
+}
+
+fn target_detail(target: &Path, zh: bool) -> String {
+    msg(zh, &format!("設定檔是連結，實際會改寫：{}", target.display()), &format!("The settings file is a link; the file that will be rewritten: {}", target.display()))
 }
 
 /// 備份檔名：精確到毫秒；n > 0 時加上流水號（同一毫秒已有備份時使用）
@@ -644,8 +737,8 @@ fn write_backup_with(path: &Path, preferred: &Path, bytes: &[u8], zh: bool, numb
 }
 
 /// 使用者按確定之後的步驟：確認期間檔案若被改過就不寫入；否則先備份原檔（有的話），再寫入新設定。
-fn apply_confirmed(path: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: &Map<String, Value>, zh: bool) -> Result<(), String> {
-    if read_raw(path).ok().as_ref() != Some(snapshot) {
+fn apply_confirmed(path: &Path, target: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: &Map<String, Value>, zh: bool) -> Result<(), String> {
+    if platform::config_write_target(path).ok().as_deref() != Some(target) || read_raw(path).ok().as_ref() != Some(snapshot) {
         return Err(msg(
             zh,
             "確認視窗開著的期間，Claude Desktop 的設定檔被修改了。為了不蓋掉新的內容，這次沒有寫入，請再按一次。",
@@ -659,7 +752,7 @@ fn apply_confirmed(path: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: 
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(cfg.clone())).map_err(|e| e.to_string())?;
-    write_atomic(path, &text)
+    write_atomic(target, &text)
 }
 
 // ---- 地端模型 ----
@@ -739,16 +832,79 @@ mod tests {
     #[test]
     fn config_update_keeps_other_settings() {
         let cfg: Map<String, Value> = serde_json::from_str(r#"{"globalShortcut":"Ctrl+Space","mcpServers":{"other":{"command":"x"}}}"#).unwrap();
-        let added = updated_config(cfg, Some(server_entry(Path::new(r"C:\a\pc-cleanup.exe"))));
+        let exe = Path::new(r"C:\a\pc-cleanup.exe");
+        let added = updated_config(cfg, exe, true);
         assert_eq!(added["globalShortcut"], "Ctrl+Space");
         assert_eq!(added["mcpServers"]["other"]["command"], "x");
         assert_eq!(added["mcpServers"][SERVER_NAME]["args"][0], "--mcp");
-        let removed = updated_config(added, None);
+        let removed = updated_config(added, exe, false);
         assert!(removed["mcpServers"].get(SERVER_NAME).is_none());
         assert_eq!(removed["mcpServers"]["other"]["command"], "x");
         // mcpServers 不是物件時改成物件
         let weird: Map<String, Value> = serde_json::from_str(r#"{"mcpServers":[]}"#).unwrap();
-        assert!(updated_config(weird, Some(json!({})))["mcpServers"].is_object());
+        assert!(updated_config(weird, exe, true)["mcpServers"].is_object());
+    }
+
+    fn servers(text: &str) -> Map<String, Value> {
+        serde_json::from_str(&format!(r#"{{"mcpServers":{text}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn only_entries_written_by_this_program_are_recognised() {
+        let exe = Path::new("/opt/renamed");
+        let ours = |command: &str, arg: &str| is_ours(&json!({ "command": command, "args": [arg] }), Some(exe));
+        for c in [
+            r"C:\Users\a\AppData\Local\Windows PC Cleanup\pc-cleanup.exe",
+            r"D:\Tools\PC-Cleanup.EXE",
+            r"D:\windows-pc-cleanup-0.2.0-x64-portable.exe",
+            "/usr/bin/pc-cleanup",
+            "/Applications/PC Cleanup.app/Contents/MacOS/pc-cleanup",
+            "/home/a/pc-cleanup-0.3.0-linux-x64.AppImage",
+            "/opt/renamed",
+        ] {
+            assert!(ours(c, "--mcp"), "{c}");
+            assert!(!ours(c, "--other"), "{c}");
+        }
+        for c in ["npx", "/opt/other", "/usr/bin/pc-cleanup-cli", "/usr/bin/my-pc-cleanup", "/usr/bin/pc-cleanup-server", "/usr/bin/pc-cleanup/run", ""] {
+            assert!(!ours(c, "--mcp"), "{c}");
+        }
+        assert!(!is_ours(&json!({ "command": "/usr/bin/pc-cleanup" }), None));
+        assert!(!is_ours(&json!("x"), None));
+    }
+
+    #[test]
+    fn the_old_name_is_replaced_in_place_and_never_duplicated() {
+        let exe = Path::new("/new/pc-cleanup");
+        let names = |c: &Map<String, Value>| c["mcpServers"].as_object().unwrap().keys().cloned().collect::<Vec<_>>();
+        let old = r#"{"command":"C:\\old\\pc-cleanup.exe","args":["--mcp","--lang","en"],"env":{"A":"1"}}"#;
+        // 只有舊名稱：在原位置改名，路徑更新，使用者自己加的參數與欄位留著
+        let c = updated_config(servers(&format!(r#"{{"a":{{}},"{LEGACY_SERVER_NAME}":{old},"b":{{}}}}"#)), exe, true);
+        assert_eq!(names(&c), ["a", SERVER_NAME, "b"]);
+        assert_eq!(c["mcpServers"][SERVER_NAME], json!({ "command": "/new/pc-cleanup", "args": ["--mcp", "--lang", "en"], "env": { "A": "1" } }));
+        // 新舊都有：合成一份，以新名稱的內容為準
+        let c = updated_config(servers(&format!(r#"{{"{LEGACY_SERVER_NAME}":{old},"a":{{}},"{SERVER_NAME}":{{"command":"/x/pc-cleanup","args":["--mcp"]}}}}"#)), exe, true);
+        assert_eq!(names(&c), [SERVER_NAME, "a"]);
+        assert_eq!(c["mcpServers"][SERVER_NAME], server_entry(exe));
+        // 移除：兩個名稱都移除
+        let c = updated_config(servers(&format!(r#"{{"{LEGACY_SERVER_NAME}":{old},"a":{{}},"{SERVER_NAME}":{old}}}"#)), exe, false);
+        assert_eq!(names(&c), ["a"]);
+        // 別人的同名項目：加入與移除都不動
+        let other = json!({ "command": "npx", "args": ["other"] });
+        let c = updated_config(servers(&format!(r#"{{"{LEGACY_SERVER_NAME}":{other}}}"#)), exe, true);
+        assert_eq!((names(&c), &c["mcpServers"][LEGACY_SERVER_NAME]), (vec![LEGACY_SERVER_NAME.to_string(), SERVER_NAME.to_string()], &other));
+        let c = updated_config(servers(&format!(r#"{{"{LEGACY_SERVER_NAME}":{other},"{SERVER_NAME}":{other}}}"#)), exe, false);
+        assert_eq!(names(&c), [LEGACY_SERVER_NAME, SERVER_NAME]);
+    }
+
+    #[test]
+    fn the_console_version_points_mcp_clients_to_the_main_program() {
+        let t = TempDir::new();
+        let cli = t.0.join(format!("pc-cleanup-cli{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&cli, b"").unwrap();
+        assert!(sibling_app(&cli, true).is_err());
+        let app = t.0.join(format!("pc-cleanup{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&app, b"").unwrap();
+        assert_eq!(sibling_app(&cli, true).unwrap().file_name(), app.file_name());
     }
 
     #[test]
@@ -774,8 +930,8 @@ mod tests {
     #[test]
     fn remove_keeps_order_of_other_servers() {
         let cfg: Map<String, Value> =
-            serde_json::from_str(&format!(r#"{{"mcpServers":{{"a":{{}},"{SERVER_NAME}":{{}},"b":{{}},"c":{{}}}},"z":1,"y":2}}"#)).unwrap();
-        let removed = updated_config(cfg, None);
+            serde_json::from_str(&format!(r#"{{"mcpServers":{{"a":{{}},"{SERVER_NAME}":{{"command":"/x/pc-cleanup","args":["--mcp"]}},"b":{{}},"c":{{}}}},"z":1,"y":2}}"#)).unwrap();
+        let removed = updated_config(cfg, Path::new("/y/pc-cleanup"), false);
         let keys: Vec<&String> = removed["mcpServers"].as_object().unwrap().keys().collect();
         assert_eq!(keys, ["a", "b", "c"]);
         let top: Vec<&String> = removed.keys().collect();
@@ -1252,7 +1408,7 @@ mod tests {
     }
 
     fn added_cfg(original: &[u8]) -> Map<String, Value> {
-        updated_config(parse_config(original).unwrap(), Some(server_entry(Path::new(r"C:\a\pc-cleanup.exe"))))
+        updated_config(parse_config(original).unwrap(), Path::new(r"C:\a\pc-cleanup.exe"), true)
     }
 
     #[test]
@@ -1265,7 +1421,7 @@ mod tests {
         // 確認視窗開著的期間，Claude Desktop 改寫了設定檔
         let changed = br#"{"globalShortcut":"Ctrl+Alt+Space"}"#;
         std::fs::write(&path, changed).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         assert!(err.contains("被修改"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), changed);
         assert!(backups_in(&t.0).is_empty());
@@ -1275,7 +1431,7 @@ mod tests {
         let none = read_raw(&path).unwrap();
         assert!(none.is_none());
         std::fs::write(&path, changed).unwrap();
-        assert!(apply_confirmed(&path, &none, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
+        assert!(apply_confirmed(&path, &path, &none, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), changed);
     }
 
@@ -1286,7 +1442,7 @@ mod tests {
         let original = br#"{"globalShortcut":"Ctrl+Space"}"#;
         std::fs::write(&path, original).unwrap();
         let snapshot = read_raw(&path).unwrap();
-        apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap();
+        apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap();
         let written = parse_config(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["globalShortcut"], "Ctrl+Space");
         assert_eq!(written["mcpServers"][SERVER_NAME]["args"][0], "--mcp");
@@ -1296,9 +1452,36 @@ mod tests {
 
         // 沒有原檔時（資料夾也還沒建立）：建立資料夾並寫入，不產生備份
         let path2 = t.0.join("new-dir").join(CONFIG_FILE);
-        apply_confirmed(&path2, &None, &backup_path(&path2, 0), &added_cfg(b"{}"), true).unwrap();
+        apply_confirmed(&path2, &path2, &None, &backup_path(&path2, 0), &added_cfg(b"{}"), true).unwrap();
         assert!(parse_config(&std::fs::read(&path2).unwrap()).unwrap()["mcpServers"][SERVER_NAME].is_object());
         assert!(backups_in(&t.0.join("new-dir")).is_empty());
+    }
+
+    /// 設定檔是連結：只寫視窗顯示的那個檔案；確認期間連結被改指到別處就不寫
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_is_written_only_where_it_was_shown() {
+        let t = TempDir::new();
+        let (path, a, b) = (t.0.join(CONFIG_FILE), t.0.join("a.json"), t.0.join("b.json"));
+        for f in [&a, &b] {
+            std::fs::write(f, b"{}").unwrap();
+        }
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        let target = platform::config_write_target(&path).unwrap();
+        assert_eq!(target, std::fs::canonicalize(&a).unwrap());
+        assert!(target_detail(&target, true).contains("a.json"));
+        let snapshot = read_raw(&path).unwrap();
+        // 內容相同，但已經是另一個檔案
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&b, &path).unwrap();
+        assert!(apply_confirmed(&path, &target, &snapshot, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
+        assert!([&a, &b].iter().all(|f| std::fs::read(f).unwrap() == b"{}"));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        apply_confirmed(&path, &target, &snapshot, &backup_path(&path, 0), &added_cfg(b"{}"), true).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "連結要留著");
+        assert_ne!(std::fs::read(&a).unwrap(), b"{}");
+        assert_eq!(std::fs::read(&b).unwrap(), b"{}");
     }
 
     #[test]
@@ -1366,7 +1549,7 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let snapshot = read_raw(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         assert!(err.contains("被修改"), "{err}");
         // 不會用舊內容把檔案建回來，也不會產生備份
         assert!(!path.exists());
@@ -1384,7 +1567,7 @@ mod tests {
         let snapshot = read_raw(&path).unwrap();
         // 按確定的當下檔案被其他程式以不共用方式開著：讀不到就不能確定沒被改過，所以不寫入
         let lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         drop(lock);
         assert!(err.contains("被修改"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -1424,6 +1607,6 @@ mod tests {
     #[test]
     fn url_encoding() {
         assert_eq!(urlencode("http://localhost:5/callback"), "http%3A%2F%2Flocalhost%3A5%2Fcallback");
-        assert_eq!(urlencode("Windows PC Cleanup"), "Windows%20PC%20Cleanup");
+        assert_eq!(urlencode("PC Cleanup"), "PC%20Cleanup");
     }
 }

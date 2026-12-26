@@ -7,7 +7,7 @@ import { PLATFORM_TEXT } from "./i18nPlatform";
 import type { Platform } from "./platform";
 
 const zh = {
-  "app.name": "PC 清理小幫手",
+  "app.name": "PC Cleanup",
   "app.mock": "開發模式：使用假資料（不在 Tauri 視窗中）",
   "nav.wizard": "清理精靈",
   "nav.chat": "AI 助理",
@@ -223,6 +223,7 @@ const zh = {
   "settings.keyStatusFor": "{provider} 的 API key：",
   "settings.keySet": "已設定",
   "settings.keyNotSet": "未設定",
+  "settings.keyUnreadable": "無法讀取",
   "settings.keyPlaceholder": "貼上 API key 後按儲存",
   "settings.keyHint": "API key 存在 Windows 認證管理員，儲存後無法再從這裡看到內容。",
   "settings.deleteKey": "刪除 API key",
@@ -250,7 +251,8 @@ const zh = {
   "connect.cd.notFound": "找不到 Claude Desktop，請先安裝並開啟一次。",
   "connect.cd.invalid": "Claude Desktop 的設定檔無法讀取或不是合法的 JSON，為了避免弄壞它，不會自動修改：{path}",
   "connect.cd.connected": "已加入",
-  "connect.cd.stale": "已加入，但指向另一個位置的 exe（可能移動過或換過版本）",
+  "connect.cd.stale": "已加入，但指向另一個位置的程式（可能移動過或換過版本）",
+  "connect.cd.legacy": "已加入，但用的是舊名稱；按「重新連結」會改成 pc-cleanup",
   "connect.cd.notConnected": "尚未加入",
   "connect.cd.add": "加入 Claude Desktop",
   "connect.cd.reconnect": "重新連結",
@@ -268,7 +270,7 @@ const zh = {
   "connect.local.custom": "自訂位址：",
 
   "about.title": "關於與贊助",
-  "about.tagline": "Windows 電腦清理與健康檢查工具。",
+  "about.tagline": "電腦清理與健康檢查工具。",
   "about.app": "應用程式",
   "about.version": "版本",
   "about.license": "授權",
@@ -292,7 +294,7 @@ const zh = {
 export type MsgKey = keyof typeof zh;
 
 const en: Record<MsgKey, string> = {
-  "app.name": "PC Cleanup Helper",
+  "app.name": "PC Cleanup",
   "app.mock": "Dev mode: using mock data (not running in Tauri)",
   "nav.wizard": "Cleanup Wizard",
   "nav.chat": "AI Assistant",
@@ -508,6 +510,7 @@ const en: Record<MsgKey, string> = {
   "settings.keyStatusFor": "API key for {provider}:",
   "settings.keySet": "Set",
   "settings.keyNotSet": "Not set",
+  "settings.keyUnreadable": "Cannot be read",
   "settings.keyPlaceholder": "Paste the API key and press Save",
   "settings.keyHint": "The API key is stored in Windows Credential Manager and cannot be viewed here after saving.",
   "settings.deleteKey": "Delete API key",
@@ -535,7 +538,8 @@ const en: Record<MsgKey, string> = {
   "connect.cd.notFound": "Claude Desktop was not found. Install it and open it once first.",
   "connect.cd.invalid": "Claude Desktop's settings file could not be read or is not valid JSON, so it will not be changed automatically: {path}",
   "connect.cd.connected": "Added",
-  "connect.cd.stale": "Added, but it points to an exe in another location (moved or a different version)",
+  "connect.cd.stale": "Added, but it points to a program in another location (moved or a different version)",
+  "connect.cd.legacy": "Added under the old name; choose Reconnect to rename it to pc-cleanup",
   "connect.cd.notConnected": "Not added",
   "connect.cd.add": "Add to Claude Desktop",
   "connect.cd.reconnect": "Reconnect",
@@ -553,7 +557,7 @@ const en: Record<MsgKey, string> = {
   "connect.local.custom": "Custom address: ",
 
   "about.title": "About & Support",
-  "about.tagline": "A Windows PC cleanup and health check tool.",
+  "about.tagline": "A PC cleanup and health check tool.",
   "about.app": "Application",
   "about.version": "Version",
   "about.license": "License",

@@ -126,6 +126,8 @@ export interface ClaudeDesktopStatus {
   connected: boolean;
   /** 已有的項目指向目前這個 exe（exe 被移動後會變成 false，需要重新連結） */
   pointsToThisExe: boolean;
+  /** 還有舊名稱（windows-pc-cleanup）的項目，重新連結時會改成新名稱 */
+  legacyName: boolean;
   /** 設定檔不是合法 JSON，不會修改它 */
   invalidJson: boolean;
 }

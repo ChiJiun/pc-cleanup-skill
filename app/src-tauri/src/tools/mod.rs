@@ -29,7 +29,7 @@ pub struct ToolResult {
     pub exit_code: i32,
     /// output 裡以 `ERROR: ` 開頭的行數。腳本的非終止錯誤不影響結束代碼，所以 ok 是 true 時也可能大於 0
     pub error_lines: usize,
-    /// 沒有完全成功時的分類（見 tools/unix.rs 的 explain_exit）。只有 Linux／macOS 的腳本用結束代碼區分這些情況；
+    /// 沒有完全成功時的分類（見 tools/unix.rs 的 finish_script）。只有 Linux／macOS 的腳本用結束代碼區分這些情況；
     /// 沒有值時不輸出這個欄位，所以 Windows 的輸出形狀不變
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<&'static str>,
