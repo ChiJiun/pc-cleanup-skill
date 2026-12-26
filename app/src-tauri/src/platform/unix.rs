@@ -1,5 +1,6 @@
 //! Linux 與 macOS 的平台差異。
 
+use super::KeyAction;
 use regex::Regex;
 use std::borrow::Cow;
 use std::ffi::CStr;
@@ -148,20 +149,23 @@ pub fn wait_timeout(child: &mut Child, limit: Duration) -> std::io::Result<Optio
     }
 }
 
-/// 金鑰存取失敗的說明：要讓使用者知道沒有存、也不會改存成檔案
-pub fn key_error(e: &keyring::Error, zh: bool) -> String {
-    let what = if cfg!(target_os = "macos") {
-        if zh {
-            "無法使用 macOS 鑰匙圈，API key 沒有儲存（本程式不會改存成檔案）。請確認登入鑰匙圈已解鎖，並允許本程式存取。"
-        } else {
-            "The macOS keychain could not be used, so the API key was not saved (this app never saves it to a file instead). Make sure the login keychain is unlocked and allow this app to use it."
-        }
-    } else if zh {
-        "無法使用 Secret Service，API key 沒有儲存（本程式不會改存成檔案）。請安裝並解鎖 GNOME Keyring、KDE 錢包或其他支援 Secret Service 的程式。"
-    } else {
-        "Secret Service could not be used, so the API key was not saved (this app never saves it to a file instead). Install and unlock GNOME Keyring, KDE Wallet or another Secret Service provider."
+/// 金鑰存取失敗的說明：要讓使用者知道沒有存、也不會改存成檔案；讀不到時不能說成沒有設定
+pub fn key_error(e: &keyring::Error, action: KeyAction, zh: bool) -> String {
+    let mac = cfg!(target_os = "macos");
+    let result = match (action, zh) {
+        (KeyAction::Save, true) => "API key 沒有儲存（本程式不會改存成檔案）",
+        (KeyAction::Save, false) => "so the API key was not saved (this app never saves it to a file instead)",
+        (KeyAction::Read, true) => "不知道有沒有存過 API key",
+        (KeyAction::Read, false) => "so it is unknown whether an API key is saved",
+        (KeyAction::Delete, true) => "API key 沒有刪除",
+        (KeyAction::Delete, false) => "so the API key was not deleted",
     };
-    if zh { format!("{what}\n詳細原因：{e}") } else { format!("{what}\nDetails: {e}") }
+    match (mac, zh) {
+        (true, true) => format!("無法使用 macOS 鑰匙圈，{result}。請確認登入鑰匙圈已解鎖，並允許本程式存取。\n詳細原因：{e}"),
+        (true, false) => format!("The macOS keychain could not be used, {result}. Make sure the login keychain is unlocked and allow this app to use it.\nDetails: {e}"),
+        (false, true) => format!("無法使用 Secret Service，{result}。請安裝並解鎖 GNOME Keyring、KDE 錢包或其他支援 Secret Service 的程式。\n詳細原因：{e}"),
+        (false, false) => format!("Secret Service could not be used, {result}. Install and unlock GNOME Keyring, KDE Wallet or another Secret Service provider.\nDetails: {e}"),
+    }
 }
 
 /// 命令列的 --json-file：必須是一般檔案（裝置與具名管線可能永遠讀不完）
@@ -172,7 +176,8 @@ pub fn json_file_ok(f: &Path) -> bool {
 pub const JSON_FILE_RULE: &str = "--json-file must be an existing regular file";
 
 /// Claude Desktop 設定檔位置。macOS：~/Library/Application Support/Claude；Linux（Ubuntu、Debian 的官方測試版）：~/.config/Claude。
-/// 來源：https://modelcontextprotocol.io/docs/develop/connect-local-servers 、https://code.claude.com/docs/en/desktop-linux
+/// 兩個路徑都寫在 https://modelcontextprotocol.io/docs/develop/connect-local-servers ；
+/// Linux 版支援的發行版見 https://code.claude.com/docs/en/desktop-linux （那一頁沒有寫設定檔位置）
 pub fn claude_config_path(config_file: &str) -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Claude")).filter(|d| d.is_dir()).map(|d| d.join(config_file))
 }

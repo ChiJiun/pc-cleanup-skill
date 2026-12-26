@@ -534,8 +534,8 @@ pub(crate) fn updated_config(mut cfg: Map<String, Value>, entry: Option<Value>) 
     cfg
 }
 
+/// target 是實際要改寫的檔案（連結已經解析過，見 claude_set）
 fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
-    let path = &platform::config_write_target(path).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.pcc-tmp");
     platform::write_private(&tmp, text.as_bytes()).map_err(|e| e.to_string())?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -554,6 +554,8 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
             &format!("Claude Desktop's settings file could not be read or is not valid JSON; it was left untouched to avoid breaking it: {}", path.display()),
         )
     };
+    // 設定檔是連結時（例如用 dotfiles 管理），改寫的是連結指到的檔案：讓使用者看到，之後也只寫那一個
+    let target = platform::config_write_target(&path).map_err(|_| unreadable())?;
     // 保留確認前讀到的原始內容，按確定後要比對，避免確認視窗開著時檔案被改、卻用舊內容蓋回去
     let snapshot = read_raw(&path).map_err(|_| unreadable())?;
     let existing = match &snapshot {
@@ -569,6 +571,9 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
     }
     let backup = backup_path(&path, 0);
     let mut details = vec![msg(zh, &format!("設定檔：{}", path.display()), &format!("Settings file: {}", path.display()))];
+    if target != path {
+        details.push(target_detail(&target, zh));
+    }
     if add {
         details.push(msg(zh, &format!("加入項目「{SERVER_NAME}」：{} --mcp", exe.display()), &format!("Add entry \"{SERVER_NAME}\": {} --mcp", exe.display())));
     } else {
@@ -593,8 +598,12 @@ pub fn claude_set(origin: &Origin, zh: bool, add: bool) -> Result<bool, String> 
         Decision::NotConfirmed(why) => return Err(why),
     }
     let cfg = updated_config(existing.unwrap_or_default(), add.then(|| server_entry(&exe)));
-    apply_confirmed(&path, &snapshot, &backup, &cfg, zh)?;
+    apply_confirmed(&path, &target, &snapshot, &backup, &cfg, zh)?;
     Ok(true)
+}
+
+fn target_detail(target: &Path, zh: bool) -> String {
+    msg(zh, &format!("設定檔是連結，實際會改寫：{}", target.display()), &format!("The settings file is a link; the file that will be rewritten: {}", target.display()))
 }
 
 /// 備份檔名：精確到毫秒；n > 0 時加上流水號（同一毫秒已有備份時使用）
@@ -644,8 +653,8 @@ fn write_backup_with(path: &Path, preferred: &Path, bytes: &[u8], zh: bool, numb
 }
 
 /// 使用者按確定之後的步驟：確認期間檔案若被改過就不寫入；否則先備份原檔（有的話），再寫入新設定。
-fn apply_confirmed(path: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: &Map<String, Value>, zh: bool) -> Result<(), String> {
-    if read_raw(path).ok().as_ref() != Some(snapshot) {
+fn apply_confirmed(path: &Path, target: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: &Map<String, Value>, zh: bool) -> Result<(), String> {
+    if platform::config_write_target(path).ok().as_deref() != Some(target) || read_raw(path).ok().as_ref() != Some(snapshot) {
         return Err(msg(
             zh,
             "確認視窗開著的期間，Claude Desktop 的設定檔被修改了。為了不蓋掉新的內容，這次沒有寫入，請再按一次。",
@@ -659,7 +668,7 @@ fn apply_confirmed(path: &Path, snapshot: &Option<Vec<u8>>, backup: &Path, cfg: 
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(&Value::Object(cfg.clone())).map_err(|e| e.to_string())?;
-    write_atomic(path, &text)
+    write_atomic(target, &text)
 }
 
 // ---- 地端模型 ----
@@ -1265,7 +1274,7 @@ mod tests {
         // 確認視窗開著的期間，Claude Desktop 改寫了設定檔
         let changed = br#"{"globalShortcut":"Ctrl+Alt+Space"}"#;
         std::fs::write(&path, changed).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         assert!(err.contains("被修改"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), changed);
         assert!(backups_in(&t.0).is_empty());
@@ -1275,7 +1284,7 @@ mod tests {
         let none = read_raw(&path).unwrap();
         assert!(none.is_none());
         std::fs::write(&path, changed).unwrap();
-        assert!(apply_confirmed(&path, &none, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
+        assert!(apply_confirmed(&path, &path, &none, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), changed);
     }
 
@@ -1286,7 +1295,7 @@ mod tests {
         let original = br#"{"globalShortcut":"Ctrl+Space"}"#;
         std::fs::write(&path, original).unwrap();
         let snapshot = read_raw(&path).unwrap();
-        apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap();
+        apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap();
         let written = parse_config(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written["globalShortcut"], "Ctrl+Space");
         assert_eq!(written["mcpServers"][SERVER_NAME]["args"][0], "--mcp");
@@ -1296,9 +1305,36 @@ mod tests {
 
         // 沒有原檔時（資料夾也還沒建立）：建立資料夾並寫入，不產生備份
         let path2 = t.0.join("new-dir").join(CONFIG_FILE);
-        apply_confirmed(&path2, &None, &backup_path(&path2, 0), &added_cfg(b"{}"), true).unwrap();
+        apply_confirmed(&path2, &path2, &None, &backup_path(&path2, 0), &added_cfg(b"{}"), true).unwrap();
         assert!(parse_config(&std::fs::read(&path2).unwrap()).unwrap()["mcpServers"][SERVER_NAME].is_object());
         assert!(backups_in(&t.0.join("new-dir")).is_empty());
+    }
+
+    /// 設定檔是連結：只寫視窗顯示的那個檔案；確認期間連結被改指到別處就不寫
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_is_written_only_where_it_was_shown() {
+        let t = TempDir::new();
+        let (path, a, b) = (t.0.join(CONFIG_FILE), t.0.join("a.json"), t.0.join("b.json"));
+        for f in [&a, &b] {
+            std::fs::write(f, b"{}").unwrap();
+        }
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        let target = platform::config_write_target(&path).unwrap();
+        assert_eq!(target, std::fs::canonicalize(&a).unwrap());
+        assert!(target_detail(&target, true).contains("a.json"));
+        let snapshot = read_raw(&path).unwrap();
+        // 內容相同，但已經是另一個檔案
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&b, &path).unwrap();
+        assert!(apply_confirmed(&path, &target, &snapshot, &backup_path(&path, 0), &added_cfg(b"{}"), true).is_err());
+        assert!([&a, &b].iter().all(|f| std::fs::read(f).unwrap() == b"{}"));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&a, &path).unwrap();
+        apply_confirmed(&path, &target, &snapshot, &backup_path(&path, 0), &added_cfg(b"{}"), true).unwrap();
+        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink(), "連結要留著");
+        assert_ne!(std::fs::read(&a).unwrap(), b"{}");
+        assert_eq!(std::fs::read(&b).unwrap(), b"{}");
     }
 
     #[test]
@@ -1366,7 +1402,7 @@ mod tests {
         std::fs::write(&path, original).unwrap();
         let snapshot = read_raw(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         assert!(err.contains("被修改"), "{err}");
         // 不會用舊內容把檔案建回來，也不會產生備份
         assert!(!path.exists());
@@ -1384,7 +1420,7 @@ mod tests {
         let snapshot = read_raw(&path).unwrap();
         // 按確定的當下檔案被其他程式以不共用方式開著：讀不到就不能確定沒被改過，所以不寫入
         let lock = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&path).unwrap();
-        let err = apply_confirmed(&path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
+        let err = apply_confirmed(&path, &path, &snapshot, &backup_path(&path, 0), &added_cfg(original), true).unwrap_err();
         drop(lock);
         assert!(err.contains("被修改"), "{err}");
         assert_eq!(std::fs::read(&path).unwrap(), original);

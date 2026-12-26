@@ -54,7 +54,9 @@ keyring = { version = "3", features = ["apple-native"] }
 # 確認視窗（NSAlert）與系統語言。版本要和 Tauri 用的相同
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAlert", "NSApplication", "NSButton", "NSControl", "NSPanel", "NSResponder", "NSRunningApplication", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSLocale", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSDate", "NSLocale", "NSObjCRuntime", "NSRunLoop", "NSString", "NSTimer"] }
+# 計時器的 block（「確定」延遲 1 秒才能按）；objc2 同一個專案，Tauri 本來就會用到
+block2 = "0.6"
 
 [profile.release]
 codegen-units = 1

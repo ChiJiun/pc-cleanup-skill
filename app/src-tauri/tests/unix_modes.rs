@@ -105,6 +105,23 @@ fn cli_scans_dry_runs_and_never_deletes_without_a_click() {
         assert_eq!(home.cached_files(), [true, true]);
     }
 
+    // 移到垃圾桶也一樣：沒有人按「確定」就不搬
+    let big = home.0.join("big.iso");
+    std::fs::write(&big, "x").unwrap();
+    std::fs::write(Path::new(&session).join("large-items.json"), json!({ "largeFiles": [{ "Path": big, "Bytes": 1 }] }).to_string()).unwrap();
+    let args = |apply: bool| json!({ "path": big, "apply": apply }).to_string();
+    let (v, code) = home.cli(&["move_to_trash", "--session", &session, "--json", &args(false)]);
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+    let mut child = home.command(CLI_EXE).args(["move_to_trash", "--session", &session, "--json", &args(true), "--lang", "en"]).stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    end_dialog_of(&mut child);
+    let out = child.wait_with_output().unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((out.status.code(), &v["ok"], &v["outcome"]), (Some(3), &json!(false), &json!("not-confirmed")), "{v}");
+    assert!(big.is_file());
+    for trash in [".local/share/Trash/files", ".Trash"] {
+        assert!(!home.0.join(trash).join("big.iso").exists());
+    }
+
     // 報告用同一個工作階段產生
     let (v, code) = home.cli(&["build_report", "--session", &session]);
     assert_eq!(code, 0, "{v}");

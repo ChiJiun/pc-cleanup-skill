@@ -12,7 +12,7 @@ use crate::platform::wait_timeout;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -66,15 +66,32 @@ fn random_nonce() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// 顯示視窗並等回應。Err 是技術原因（給說明文字用）
-fn ask_helper(origin: &Origin, req: &Request) -> Result<i32, String> {
-    let mut cmd = Command::new(self_exe()?);
-    cmd.arg0("pc-cleanup").arg(HELPER_FLAG).env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+/// 環境變數只留 KEEP_ENV 的視窗行程（還沒加上參數）
+fn clean_command(exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.env_clear().current_dir("/").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     for k in KEEP_ENV {
         if let Some(v) = std::env::var_os(k) {
             cmd.env(k, v);
         }
     }
+    cmd
+}
+
+/// 視窗行程的結束代碼與輸出代表什麼。只有代碼是「同意」而且印出的就是這次的亂數，才算同意
+fn judge(code: Option<i32>, out: &str, nonce: &str) -> Result<i32, String> {
+    match code {
+        Some(EXIT_APPROVED) if !nonce.is_empty() && out == nonce => Ok(EXIT_APPROVED),
+        Some(EXIT_APPROVED) => Err("unexpected answer from the dialog process".into()),
+        Some(c) => Ok(c),
+        None => Err("the dialog process was terminated".into()),
+    }
+}
+
+/// 顯示視窗並等回應。Err 是技術原因（給說明文字用）
+fn ask_helper(origin: &Origin, req: &Request) -> Result<i32, String> {
+    let mut cmd = clean_command(&self_exe()?);
+    cmd.arg0("pc-cleanup").arg(HELPER_FLAG);
     // MCP 用戶端啟動 server 時通常只給少數環境變數，沒有 DISPLAY；這時改找使用者自己的圖形工作階段
     if matches!(origin, Origin::Mcp) {
         cmd.envs(dialog::session_env());
@@ -95,12 +112,7 @@ fn ask_helper(origin: &Origin, req: &Request) -> Result<i32, String> {
     if let Some(o) = child.stdout.take() {
         let _ = o.take(1024).read_to_string(&mut out);
     }
-    match status.code() {
-        Some(EXIT_APPROVED) if out == req.nonce => Ok(EXIT_APPROVED),
-        Some(EXIT_APPROVED) => Err("unexpected answer from the dialog process".into()),
-        Some(c) => Ok(c),
-        None => Err(format!("the dialog process was terminated ({status})")),
-    }
+    judge(status.code(), &out, &req.nonce)
 }
 
 pub fn show(origin: &Origin, zh: bool, title: &str, body: &str) -> Decision {
@@ -167,6 +179,7 @@ fn run_dialog(arg_count: usize) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_probe::rerun;
 
     /// 測試行程不認得 --confirm-dialog：視窗沒有出現、也沒有回傳亂數，必須是「沒有同意」
     #[test]
@@ -176,6 +189,109 @@ mod tests {
                 let Decision::NotConfirmed(text) = show(&origin, zh, "t", "b") else { panic!("必須是沒有同意") };
                 assert!(text.contains(if zh { "沒有執行" } else { "nothing was run" }), "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn only_the_exact_nonce_is_an_approval() {
+        assert_eq!(judge(Some(EXIT_APPROVED), "abc", "abc"), Ok(EXIT_APPROVED));
+        for wrong in ["", "ab", "abcd", "abc\n", "ABC", "ok"] {
+            assert!(judge(Some(EXIT_APPROVED), wrong, "abc").is_err(), "{wrong:?}");
+        }
+        assert!(judge(Some(EXIT_APPROVED), "", "").is_err());
+        // 其他代碼就算印出亂數也不是同意；被訊號結束沒有代碼
+        for c in [1, EXIT_CANCELLED, EXIT_UNAVAILABLE, EXIT_TIMEOUT] {
+            assert_eq!(judge(Some(c), "abc", "abc"), Ok(c));
+        }
+        assert!(judge(None, "abc", "abc").is_err());
+    }
+
+    /// 真的設定這些變數，再看視窗行程實際收到什麼（用 /usr/bin/env 印出來）
+    #[test]
+    fn the_dialog_process_does_not_receive_other_variables() {
+        const BAD: [&str; 7] = ["GTK_MODULES", "LD_PRELOAD", "LD_LIBRARY_PATH", "GTK_PATH", "XDG_DATA_DIRS", "GIO_EXTRA_MODULES", "PCC_ANYTHING"];
+        if rerun("confirm::imp::tests::the_dialog_process_does_not_receive_other_variables", |c| {
+            c.envs(BAD.map(|k| (k, "/nonexistent/pcc-test"))).env("DISPLAY", ":77");
+        }) {
+            return;
+        }
+        assert!(BAD.iter().all(|k| std::env::var_os(k).is_some()));
+        let out = clean_command(Path::new("/usr/bin/env")).output().unwrap();
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.lines().any(|l| l == "DISPLAY=:77"), "{text}");
+        assert!(!text.contains("pcc-test"), "{text}");
+        for l in text.lines() {
+            assert!(KEEP_ENV.contains(&l.split('=').next().unwrap()), "{l}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod session {
+        use super::super::dialog::{find_session, session_env, x11_is_own};
+        use super::rerun;
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+        use std::path::PathBuf;
+
+        struct Tmp(PathBuf);
+        impl Tmp {
+            fn new(name: &str) -> Self {
+                let p = std::env::temp_dir().join(format!("pcc-se-{name}-{}", std::process::id()));
+                std::fs::create_dir(&p).unwrap();
+                for d in ["run", "x11"] {
+                    std::fs::create_dir(p.join(d)).unwrap();
+                    std::fs::set_permissions(p.join(d), std::fs::Permissions::from_mode(0o700)).unwrap();
+                }
+                Tmp(p)
+            }
+            fn find(&self, uid: u32) -> Vec<(&'static str, String)> {
+                find_session(uid, &self.0.join("run"), &self.0.join("x11"), &|| panic!("自己的 socket 不用問 logind"))
+            }
+        }
+        impl Drop for Tmp {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        #[test]
+        fn only_own_sockets_in_a_private_runtime_folder_are_used() {
+            let uid = crate::platform::euid();
+            let t = Tmp::new("own");
+            let runtime = ("XDG_RUNTIME_DIR", t.0.join("run").to_string_lossy().into_owned());
+            assert_eq!(t.find(uid), []);
+            // 一般檔案不是 socket
+            std::fs::write(t.0.join("run/wayland-0"), "").unwrap();
+            std::fs::write(t.0.join("x11/X0"), "").unwrap();
+            assert_eq!(t.find(uid), []);
+            let _x = UnixListener::bind(t.0.join("x11/X1")).unwrap();
+            assert_eq!(t.find(uid), [runtime.clone(), ("DISPLAY", ":1".into())]);
+            let _w = UnixListener::bind(t.0.join("run/wayland-1")).unwrap();
+            assert_eq!(t.find(uid), [runtime, ("WAYLAND_DISPLAY", "wayland-1".into())]);
+            // 別人的資料夾，或別人也能進入的資料夾
+            assert_eq!(t.find(uid + 1), []);
+            std::fs::set_permissions(t.0.join("run"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(t.find(uid), []);
+        }
+
+        /// root 擁有的 X11 socket 可能是別人的桌面：logind 說是自己的才用
+        #[test]
+        fn a_root_owned_x_socket_needs_logind() {
+            assert!(x11_is_own(1000, 1000, || false));
+            assert!(x11_is_own(0, 1000, || true));
+            assert!(!x11_is_own(0, 1000, || false));
+            assert!(!x11_is_own(1001, 1000, || true));
+        }
+
+        /// 呼叫端有傳 DISPLAY 或 WAYLAND_DISPLAY 時維持它的值，不另外尋找
+        #[test]
+        fn an_explicit_display_is_kept() {
+            if rerun("confirm::imp::tests::session::an_explicit_display_is_kept", |c| {
+                c.env("DISPLAY", ":77").env_remove("WAYLAND_DISPLAY");
+            }) {
+                return;
+            }
+            assert_eq!(session_env(), []);
         }
     }
 

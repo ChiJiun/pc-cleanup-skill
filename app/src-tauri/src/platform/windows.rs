@@ -1,5 +1,6 @@
 //! Windows 的平台差異。
 
+use super::KeyAction;
 use regex::Regex;
 use std::borrow::Cow;
 use std::io::Write;
@@ -75,8 +76,12 @@ pub fn attach_parent_console() {
 pub fn leave_interrupts_to_the_script() {}
 
 /// 金鑰存取失敗的說明
-pub fn key_error(e: &keyring::Error, _zh: bool) -> String {
-    e.to_string()
+pub fn key_error(e: &keyring::Error, action: KeyAction, zh: bool) -> String {
+    match (action, zh) {
+        (KeyAction::Read, true) => format!("無法讀取 Windows 認證管理員，不知道有沒有存過 API key：{e}"),
+        (KeyAction::Read, false) => format!("Windows Credential Manager could not be read, so it is unknown whether an API key is saved: {e}"),
+        _ => e.to_string(),
+    }
 }
 
 // ---- 命令列的 --json-file ----

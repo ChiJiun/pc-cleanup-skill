@@ -1,6 +1,6 @@
 //! Linux／macOS 的工具：呼叫 skill 的 Python 腳本（scripts/unix/pc_cleanup.py）。工具名稱與參數盡量和 Windows 相同。
 //! 安全規則（由這裡強制，不依賴呼叫端；腳本自己還有一層檢查）：
-//! - apply = true 的動作一律先跳原生確認視窗；沒有同意、視窗開不起來或逾時都不執行。
+//! - apply = true 的動作一律先試跑（腳本會拒絕的就不用問使用者），再跳原生確認視窗；沒有同意、視窗開不起來或逾時都不執行。
 //! - clear_folder／clean_old_files 只能處理最近一次 scan_cleanup_targets 列出、且標示可自動處理的資料夾。
 //! - move_to_trash 只能處理掃描結果列出的單一項目，不接受使用中的項目與系統檔。
 //! - 不認得的參數一律拒絕：例如 Windows 才有的 recycle=true 如果默默忽略，會變成永久刪除。
@@ -26,7 +26,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ToolSpec { name: "measure_free", zh: "量測各磁碟目前可用空間。唯讀。", en: "Measure current free space on each disk. Read-only.", schema: obj(json!({}), &[]) },
         ToolSpec { name: "clear_folder", zh: "清空一個快取資料夾的內容（保留資料夾本身；永久刪除，不進垃圾桶）。path 必須是 scan_cleanup_targets 結果中 Action 為 clear-folder 的 Path 或 RealPath。相關程式執行中時會中止。", en: "Empty a cache folder (keeps the folder; deletes permanently, not to the Trash). path must be the Path or RealPath of a scan_cleanup_targets item whose Action is clear-folder. Aborts if related apps are running.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
         ToolSpec { name: "clean_old_files", zh: "刪除快取或暫存資料夾中超過 N 天沒有變動的檔案（預設 7 天；永久刪除，不進垃圾桶）。path 必須是 scan_cleanup_targets 結果中 Action 為 clean-old-files 或 clear-folder 的 Path 或 RealPath。相關程式執行中時會中止。", en: "Delete files unchanged for more than N days in a cache or temp folder (7 days by default; permanent, not to the Trash). path must be the Path or RealPath of a scan_cleanup_targets item whose Action is clean-old-files or clear-folder. Aborts if related apps are running.", schema: obj(json!({ "path": { "type": "string" }, "olderThanDays": { "type": "integer" }, "excludeTopLevel": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
-        ToolSpec { name: "move_to_trash", zh: "把一個檔案或資料夾移到垃圾桶（可以還原；清空垃圾桶後才會釋放空間）。path 必須是目前工作階段的掃描結果列出的項目：scan_cleanup_targets 中 Action 為 trash 的、scan_dev_artifacts 的 items，或 scan_large_items 的 largeFiles；使用中的項目與系統檔不接受。一次一個。", en: "Move one file or folder to the Trash (can be restored; space is freed only after the Trash is emptied). path must be an item listed by a scan in the current session: scan_cleanup_targets items whose Action is trash, scan_dev_artifacts items, or scan_large_items largeFiles; items in use and system files are refused. One item per call.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
+        ToolSpec { name: "move_to_trash", zh: "把一個檔案或資料夾移到垃圾桶（可以還原；清空垃圾桶後才會釋放空間）。path 必須是目前工作階段的掃描結果列出的項目：scan_cleanup_targets 中 Action 為 trash 的、scan_dev_artifacts 的 items，或 scan_large_items 的 largeFiles；使用中的項目與系統檔不接受。另外還要通過安全檢查，下列都會被拒絕：系統資料夾、整個個人資料夾（文件、下載等，裡面的個別項目可以）、其他使用者的檔案、雲端同步資料夾、機密與設定（.ssh 等）、瀏覽器與信箱等程式資料，以及和垃圾桶不在同一個磁碟的項目。一次一個。", en: "Move one file or folder to the Trash (can be restored; space is freed only after the Trash is emptied). path must be an item listed by a scan in the current session: scan_cleanup_targets items whose Action is trash, scan_dev_artifacts items, or scan_large_items largeFiles; items in use and system files are refused. A safety check also refuses system folders, whole personal folders (Documents, Downloads, ...; single items inside them are fine), other users' files, cloud sync folders, secrets and settings (.ssh, ...), browser, mail and similar app data, and items that are not on the same disk as the Trash. One item per call.", schema: obj(json!({ "path": { "type": "string" }, "processNames": strings, "allowGitRepos": git, "apply": apply }), &["path"]) },
         ToolSpec { name: "build_report", zh: "產生這個工作階段的 HTML 總整報告（清理成果、健檢、待決定事項、溯源與還原方式）。", en: "Build the HTML report for this session (results, health, pending items, traceability and undo).", schema: obj(json!({}), &[]) },
         ToolSpec { name: "log_action", zh: "記錄一筆動作到工作階段（例如使用者決定略過或待決定的項目），會出現在報告中。", en: "Record an action in the session (e.g. items the user skipped or left pending); it appears in the report.", schema: obj(json!({ "category": { "type": "string" }, "action": { "type": "string" }, "target": { "type": "string" }, "result": { "type": "string", "enum": RESULTS }, "reversible": { "type": "string", "enum": REVERSIBLE }, "note": { "type": "string" }, "undoHint": { "type": "string" }, "evidence": { "type": "string" }, "command": { "type": "string" }, "bytesFreed": { "type": "integer" } }), &["category", "action"]) },
     ]
@@ -223,6 +223,13 @@ fn trash_item(session: &Path, args: &Value, zh: bool) -> Result<(String, Value),
     Ok((requested, t.clone()))
 }
 
+/// move_to_trash 實際要搬的位置：解析上層的連結；最後一層本身是連結時要搬的是連結，不跟進。
+/// 確認視窗顯示它，確認後傳給腳本的也是它：上層的連結之後被改指到別處，也不會處理到別的檔案
+fn trash_location(path: &str) -> Option<PathBuf> {
+    let p = Path::new(path);
+    Some(canonical(p.parent()?)?.join(p.file_name()?))
+}
+
 fn size_text(bytes: u64) -> String {
     let mut n = bytes as f64;
     for u in ["B", "KB", "MB", "GB"] {
@@ -294,10 +301,34 @@ fn cleaning_args(args: &Value, target: &Value) -> Vec<String> {
     if arg_b(args, "allowGitRepos") {
         a.push("--allow-git-repos".into());
     }
-    if arg_b(args, "apply") {
-        a.push("--apply".into());
-    }
     a
+}
+
+/// 檔案系統上的身分：同一個路徑換成別的項目時會不同。不跟進最後一層的連結
+fn identity(p: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// 會改動電腦的腳本都從這裡執行。apply = false 只試跑；apply = true 時先試跑，腳本會拒絕（系統資料夾、相關程式執行中等）
+/// 就直接回報，不要讓使用者按了「確定」才失敗。item 是視窗顯示、也是傳給腳本的那個項目；
+/// 視窗開著時它被換成別的東西，就不執行。
+fn run_confirmed(root: &Path, sub: &str, mut a: Vec<String>, apply: bool, lang: &str, item: &Path, ask: impl FnOnce() -> Decision) -> Result<ToolResult, String> {
+    let zh = lang != "en";
+    let before = identity(item);
+    let dry = scripts::run(root, sub, &a, lang)?;
+    if !apply || dry.exit_code != 0 {
+        return Ok(finish_script(dry, Value::Null, false, zh));
+    }
+    if let Some(r) = not_approved(ask(), zh) {
+        return Ok(r);
+    }
+    if before.is_none() || identity(item) != before {
+        let shown = one_line(&item.to_string_lossy());
+        return Err(msg(zh, &format!("確認視窗開著的期間，這個位置的項目被換掉了，沒有執行。請重新掃描：{shown}"), &format!("The item at this location was replaced while the confirmation dialog was open; nothing was run. Scan again: {shown}")));
+    }
+    a.push("--apply".into());
+    Ok(finish_script(scripts::run(root, sub, &a, lang)?, Value::Null, true, zh))
 }
 
 /// 掃描時在項目裡找到的 git 專案（清理目標與開發產物的欄位位置不同）
@@ -320,6 +351,12 @@ fn git_details(args: &Value, target: &Value, details: &mut Vec<String>, warning:
 }
 
 pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Result<ToolResult, String> {
+    let zh = core.lang() != "en";
+    run_tool_asking(core, name, args, &|action, details, warning| confirm::decide(origin, zh, action, details, warning))
+}
+
+/// run_tool 的內容。ask 顯示確認視窗並回傳使用者的決定；只有測試會換成別的，讓沒有人按的環境也能檢查按下之後的流程
+fn run_tool_asking(core: &Core, name: &str, args: &Value, ask: &dyn Fn(&str, &[String], &str) -> Decision) -> Result<ToolResult, String> {
     let lang = core.lang();
     let zh = lang != "en";
     check_args(name, args, zh)?;
@@ -399,18 +436,14 @@ pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Resul
             let (path, target) = catalog_target(&session, args, &["clear-folder"], zh)?;
             // 確認視窗與紀錄用掃描清單裡的名稱，不用呼叫端提供的文字（避免誤導使用者）
             let label = text(&target, "Name").to_string();
-            if apply {
+            a.extend([format!("--path={path}"), format!("--label={label}")]);
+            a.extend(cleaning_args(args, &target));
+            run_confirmed(&root, "clear-folder", a, apply, &lang, Path::new(&path), || {
                 let mut details = vec![path.clone()];
                 let mut warning = msg(zh, "資料夾內容會永久刪除，不會進垃圾桶；快取會由程式自動重建。", "The folder contents are deleted permanently, not moved to the Trash; apps rebuild their caches automatically.");
                 git_details(args, &target, &mut details, &mut warning, zh);
-                let d = confirm::decide(origin, zh, &msg(zh, &format!("清空快取資料夾：{label}"), &format!("Empty cache folder: {label}")), &details, &warning);
-                if let Some(r) = not_approved(d, zh) {
-                    return Ok(r);
-                }
-            }
-            a.extend([format!("--path={path}"), format!("--label={label}")]);
-            a.extend(cleaning_args(args, &target));
-            Ok(finish_script(scripts::run(&root, "clear-folder", &a, &lang)?, Value::Null, apply, zh))
+                ask(&msg(zh, &format!("清空快取資料夾：{label}"), &format!("Empty cache folder: {label}")), &details, &warning)
+            })
         }
         "clean_old_files" => {
             let (path, target) = catalog_target(&session, args, &["clean-old-files", "clear-folder"], zh)?;
@@ -420,43 +453,35 @@ pub fn run_tool(core: &Core, name: &str, args: &Value, origin: &Origin) -> Resul
             if !exclude.iter().any(|x| x == "claude*") {
                 exclude.push("claude*".into());
             }
-            if apply {
+            a.extend([format!("--path={path}"), format!("--older-than-days={days}")]);
+            a.extend(exclude.iter().map(|x| format!("--exclude-top-level={x}")));
+            a.extend(cleaning_args(args, &target));
+            run_confirmed(&root, "clean-old-files", a, apply, &lang, Path::new(&path), || {
                 let mut details = vec![path.clone(), msg(zh, &format!("排除：{}", exclude.join("、")), &format!("Excluded: {}", exclude.join(", ")))];
                 let mut warning = msg(zh, "檔案會永久刪除，不會進垃圾桶。", "Files are deleted permanently, not moved to the Trash.");
                 git_details(args, &target, &mut details, &mut warning, zh);
-                let d = confirm::decide(origin, zh, &msg(zh, &format!("刪除超過 {days} 天沒有變動的檔案"), &format!("Delete files unchanged for more than {days} days")), &details, &warning);
-                if let Some(r) = not_approved(d, zh) {
-                    return Ok(r);
-                }
-            }
-            a.extend([format!("--path={path}"), format!("--older-than-days={days}")]);
-            a.extend(exclude.into_iter().map(|x| format!("--exclude-top-level={x}")));
-            a.extend(cleaning_args(args, &target));
-            Ok(finish_script(scripts::run(&root, "clean-old-files", &a, &lang)?, Value::Null, apply, zh))
+                ask(&msg(zh, &format!("刪除超過 {days} 天沒有變動的檔案"), &format!("Delete files unchanged for more than {days} days")), &details, &warning)
+            })
         }
         "move_to_trash" => {
             let (path, item) = trash_item(&session, args, zh)?;
-            if apply {
+            let real = trash_location(&path).ok_or_else(|| msg(zh, &format!("找不到路徑：{path}"), &format!("Path not found: {path}")))?;
+            let shown = real.to_string_lossy().into_owned();
+            must_be_shown_exactly(&shown, zh)?;
+            a.push(format!("--path={shown}"));
+            a.extend(cleaning_args(args, &item));
+            run_confirmed(&root, "trash", a, apply, &lang, &real, || {
                 let mut details = vec![path.clone()];
                 // 上層是連結時，實際搬走的位置和路徑字面不同，要讓使用者看到
-                let p = Path::new(&path);
-                if let Some(real) = p.parent().and_then(canonical).zip(p.file_name()).map(|(d, n)| d.join(n)).filter(|r| !same_path(r, p)) {
-                    let real = real.to_string_lossy().into_owned();
-                    must_be_shown_exactly(&real, zh)?;
-                    details.push(msg(zh, &format!("實際位置：{real}"), &format!("Actual location: {real}")));
+                if !same_path(&real, Path::new(&path)) {
+                    details.push(msg(zh, &format!("實際位置：{shown}"), &format!("Actual location: {shown}")));
                 }
                 let size = size_text(item.get("Bytes").and_then(Value::as_u64).unwrap_or(0));
                 details.push(msg(zh, &format!("掃描時的大小：{size}"), &format!("Size when scanned: {size}")));
                 let mut warning = msg(zh, "可以從垃圾桶還原；清空垃圾桶後才會釋放空間。", "It can be restored from the Trash; space is freed only after the Trash is emptied.");
                 git_details(args, &item, &mut details, &mut warning, zh);
-                let d = confirm::decide(origin, zh, &msg(zh, "移到垃圾桶", "Move to the Trash"), &details, &warning);
-                if let Some(r) = not_approved(d, zh) {
-                    return Ok(r);
-                }
-            }
-            a.push(format!("--path={path}"));
-            a.extend(cleaning_args(args, &item));
-            Ok(finish_script(scripts::run(&root, "trash", &a, &lang)?, Value::Null, apply, zh))
+                ask(&msg(zh, "移到垃圾桶", "Move to the Trash"), &details, &warning)
+            })
         }
         "build_report" => {
             let out = scripts::run(&root, "build-report", &a, &lang)?;
@@ -611,6 +636,88 @@ mod tests {
         let target = json!({ "Procs": ["Chrome", "code"] });
         let a = cleaning_args(&json!({ "processNames": ["chrome", "x"], "allowGitRepos": true }), &target);
         assert_eq!(a, ["--process-names=chrome", "--process-names=x", "--process-names=code", "--allow-git-repos"]);
-        assert_eq!(cleaning_args(&json!({ "apply": true }), &Value::Null), ["--apply"]);
+        // --apply 只能由 run_confirmed 在確認之後加上
+        assert!(cleaning_args(&json!({ "apply": true }), &Value::Null).is_empty());
+    }
+
+    #[test]
+    fn only_the_parent_folders_of_a_trash_item_are_resolved() {
+        let t = Tmp::new("location");
+        let (a, b) = (t.dir("a"), t.dir("b"));
+        let up = t.0.join("up");
+        std::os::unix::fs::symlink(&a, &up).unwrap();
+        std::os::unix::fs::symlink(&b, Path::new(&a).join("item")).unwrap();
+        // 上層的連結解析成實際位置；項目本身是連結時留著，要搬的是連結而不是它指到的 b
+        assert_eq!(trash_location(&up.join("item").to_string_lossy()).unwrap(), Path::new(&a).join("item"));
+        assert_eq!(trash_location(&t.0.join("none/item").to_string_lossy()), None);
+    }
+
+    /// 在假的家目錄裡走完整個流程，包括「確定」之後。確認視窗換成固定的回答，不會真的跳出來
+    #[test]
+    fn move_to_trash_acts_only_on_what_was_confirmed() {
+        let name = "tools::imp::tests::move_to_trash_acts_only_on_what_was_confirmed";
+        let home = std::env::var_os("PCC_TEST_HOME").map(PathBuf::from);
+        let Some(home) = home else {
+            let t = Tmp::new("flow");
+            assert!(crate::test_probe::rerun(name, |c| {
+                c.env("HOME", &t.0).env("PCC_TEST_HOME", &t.0);
+                for k in ["XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "PCC_SESSIONS_ROOT"] {
+                    c.env_remove(k);
+                }
+            }));
+            return;
+        };
+        assert_eq!(dirs::home_dir().as_deref(), Some(home.as_path()));
+        let make = |rel: &str| {
+            std::fs::create_dir_all(home.join(rel).parent().unwrap()).unwrap();
+            std::fs::write(home.join(rel), rel).unwrap();
+        };
+        let trashed = |n: &str| [".local/share/Trash/files", ".Trash"].iter().any(|d| std::fs::symlink_metadata(home.join(d).join(n)).is_ok());
+        let core = Core::new();
+        core.settings.lock().unwrap().lang = "en".into();
+        let session = PathBuf::from(run_tool(&core, "start_session", &json!({}), &Origin::Cli).unwrap().output);
+        assert!(session.starts_with(&home));
+        for f in ["real/one.iso", "other/one.iso", "real/two.iso", "real/three.iso", "real/target.iso"] {
+            make(f);
+        }
+        let up = home.join("up");
+        std::os::unix::fs::symlink(home.join("real"), &up).unwrap();
+        std::os::unix::fs::symlink(home.join("real/target.iso"), home.join("real/link.iso")).unwrap();
+        let listed: Vec<Value> = ["up/one.iso", "up/two.iso", "real/three.iso", "real/link.iso", "Documents"].iter().map(|p| json!({ "Path": home.join(p), "Bytes": 1 })).collect();
+        std::fs::create_dir(home.join("Documents")).unwrap();
+        std::fs::write(session.join("large-items.json"), json!({ "largeFiles": listed }).to_string()).unwrap();
+        let args = |p: &str| json!({ "path": home.join(p), "apply": true });
+
+        // 沒有同意：不執行
+        for d in [Decision::Cancelled, Decision::NotConfirmed("x".into())] {
+            let d = std::cell::Cell::new(Some(d));
+            let r = run_tool_asking(&core, "move_to_trash", &args("up/one.iso"), &|_, _, _| d.take().unwrap()).unwrap();
+            assert!(r.cancelled && !r.ok && home.join("real/one.iso").is_file(), "{}", r.output);
+        }
+        // 腳本會拒絕的（整個個人資料夾）：不問使用者
+        let r = run_tool_asking(&core, "move_to_trash", &args("Documents"), &|_, _, _| panic!("不應該問使用者")).unwrap();
+        assert_eq!((r.ok, r.outcome), (false, Some("refused")), "{}", r.output);
+        // 視窗開著時上層的連結被改指到別的地方：處理的仍是視窗顯示的那個檔案
+        let r = run_tool_asking(&core, "move_to_trash", &args("up/one.iso"), &|_, details, _| {
+            assert!(details.iter().any(|d| d.ends_with(&home.join("real/one.iso").to_string_lossy().into_owned())), "{details:?}");
+            std::fs::remove_file(&up).unwrap();
+            std::os::unix::fs::symlink(home.join("other"), &up).unwrap();
+            Decision::Approved
+        })
+        .unwrap();
+        assert!(r.ok, "{}", r.output);
+        assert!(!home.join("real/one.iso").exists() && home.join("other/one.iso").is_file() && trashed("one.iso"));
+        // 視窗開著時項目本身被換掉：不執行
+        let three = home.join("real/three.iso");
+        let e = run_tool_asking(&core, "move_to_trash", &args("real/three.iso"), &|_, _, _| {
+            std::fs::rename(home.join("real/two.iso"), &three).unwrap();
+            Decision::Approved
+        });
+        assert!(e.err().unwrap().contains("was replaced"));
+        assert_eq!(std::fs::read_to_string(&three).unwrap(), "real/two.iso");
+        // 項目本身是連結：搬走連結，指到的檔案留著
+        let r = run_tool_asking(&core, "move_to_trash", &args("real/link.iso"), &|_, _, _| Decision::Approved).unwrap();
+        assert!(r.ok, "{}", r.output);
+        assert!(std::fs::symlink_metadata(home.join("real/link.iso")).is_err() && home.join("real/target.iso").is_file() && trashed("link.iso"));
     }
 }

@@ -8,6 +8,8 @@ mod mcp;
 mod platform;
 mod scripts;
 mod settings;
+#[cfg(all(test, unix))]
+mod test_probe;
 mod tools;
 
 use serde::Serialize;
@@ -93,20 +95,22 @@ async fn set_api_key(state: St<'_>, provider: String, key: String) -> Result<(),
 }
 
 #[tauri::command]
-async fn has_api_key(provider: String) -> Result<bool, String> {
+async fn has_api_key(state: St<'_>, provider: String) -> Result<bool, String> {
     known_provider(&provider)?;
-    Ok(settings::get_key(&provider).is_some())
+    Ok(settings::get_key(&provider, state.lang() != "en")?.is_some())
 }
 
 #[tauri::command]
-async fn delete_api_key(provider: String) -> Result<(), String> {
+async fn delete_api_key(state: St<'_>, provider: String) -> Result<(), String> {
     known_provider(&provider)?;
-    settings::delete_key(&provider)
+    settings::delete_key(&provider, state.lang() != "en")
 }
 
 fn current_settings(state: &St<'_>) -> Result<(settings::Settings, Option<String>), String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let key = settings::get_key(&s.provider);
+    // 地端模型不需要 key：金鑰儲存區無法使用時（例如 Linux 沒有 Secret Service）仍然要能用
+    let local = llm::presets().iter().any(|p| p.id == s.provider && p.local);
+    let key = if local { None } else { settings::get_key(&s.provider, s.lang != "en")? };
     Ok((s, key))
 }
 
